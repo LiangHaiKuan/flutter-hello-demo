@@ -37,6 +37,7 @@ jobs:
           cp ci/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
           mkdir -p android/app/src/main/kotlin/com/lhk/c3_4g_production_tool
           cp ci/MainActivity.kt android/app/src/main/kotlin/com/lhk/c3_4g_production_tool/MainActivity.kt
+          rm -rf test
 
       - name: 拉取依赖
         run: flutter pub get

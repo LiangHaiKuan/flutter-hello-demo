@@ -26,7 +26,7 @@ class RecordTable extends StatelessWidget {
         child: SingleChildScrollView(
           child: Table(
             defaultColumnWidth: const FixedColumnWidth(130),
-            border: Border.all(color: Colors.grey.shade300),
+            border: TableBorder.all(color: Colors.grey.shade300),
             children: [
               TableRow(
                 decoration: BoxDecoration(color: Colors.blue.shade50),

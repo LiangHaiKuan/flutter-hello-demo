@@ -95,7 +95,7 @@ class ApiClient {
       if ((response.statusCode == 401 || json['code'] == 401) && retryAuth) {
         _accessToken = null;
         await login();
-        return _request(
+        return await _request(
           method,
           path,
           query: query,
@@ -290,7 +290,7 @@ class ApiClient {
       queryParameters: {'refType': 'SLICE', 'id': '$audioId'},
     );
     final request = http.Request('GET', uri);
-    request.headers['tenant-id'] = tenantId;
+    request.headers['tenant-id'] = '$tenantId';
     request.headers['visit-tenant-id'] = '$tenantId';
     request.headers['Authorization'] = 'Bearer $_accessToken';
     final response = await _http.send(request).timeout(const Duration(seconds: 30));

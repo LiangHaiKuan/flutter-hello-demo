@@ -141,6 +141,6 @@ class CommandBatchRecord {
         command: json['command']?.toString() ?? '',
         createdAt: DateTime.tryParse(json['createdAt']?.toString() ?? '') ??
             DateTime.now(),
-        rows: List<Map<String, dynamic>>from(json['rows'] ?? []),
+        rows: List<Map<String, dynamic>>.from(json['rows'] ?? const []),
       );
 }

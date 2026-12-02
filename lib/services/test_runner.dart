@@ -99,7 +99,7 @@ class TestRunner {
         switch (i) {
           case 0:
             device = await api.queryDevice(sn);
-            heartbeat = Map<String, dynamic>.from(device!.rawPayload);
+            heartbeat = Map<String, dynamic>.from(device.rawPayload);
             if (!device.online) {
               emit(i, status: StepStatus.fail, detail: '设备不在线');
               failed = true;

@@ -365,7 +365,7 @@ class _ScanPageState extends State<ScanPage> {
                   } catch (e) {
                     debugPrint('[扫码模块] 暂停相机失败（忽略）：$e');
                   }
-                  if (!mounted) return;
+                  if (!mounted || !context.mounted) return;
                   await Navigator.of(context).push<void>(
                     MaterialPageRoute(
                       builder: (_) => ScanConfigPage(

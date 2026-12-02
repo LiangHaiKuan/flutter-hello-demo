@@ -34,7 +34,6 @@ class _C3TestPageState extends State<C3TestPage> {
   bool _running = false;
   bool? _passed;
   File? _audioFile;
-  int _recordPage = 0;
 
   @override
   void initState() {
@@ -132,6 +131,7 @@ class _C3TestPageState extends State<C3TestPage> {
   Future<void> _playAudio() async {
     final file = _audioFile;
     if (file == null || !await file.exists()) return;
+    if (!mounted) return;
     await showDialog<void>(
       context: context,
       builder: (_) => AudioPlayerDialog(file: file),
@@ -227,13 +227,13 @@ class _C3TestPageState extends State<C3TestPage> {
           child: Column(
             children: [
               Table(
-                border: Border.all(color: Colors.grey.shade300),
-                columnWidths: const [
-                  FixedColumnWidth(42),
-                  FixedColumnWidth(132),
-                  FlexibleColumnWidth(),
-                  FixedColumnWidth(92),
-                ],
+                border: TableBorder.all(color: Colors.grey.shade300),
+                columnWidths: const <int, TableColumnWidth>{
+                  0: FixedColumnWidth(42),
+                  1: FixedColumnWidth(132),
+                  2: FlexColumnWidth(),
+                  3: FixedColumnWidth(92),
+                },
                 children: [
                   const TableRow(
                     decoration: BoxDecoration(color: Color(0xFFE8EEF7)),

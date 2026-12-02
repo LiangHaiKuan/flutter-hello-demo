@@ -52,7 +52,6 @@ class AudioService {
         'outputPath': pcmFile.path,
       });
       final sampleRate = (info?['sampleRate'] as num?)?.toInt() ?? 48000;
-      final channels = (info?['channels'] as num?)?.toInt() ?? 1;
       final bytes = await pcmFile.readAsBytes();
       final sampleCount = bytes.length ~/ 2;
       if (sampleCount < sampleRate) {
