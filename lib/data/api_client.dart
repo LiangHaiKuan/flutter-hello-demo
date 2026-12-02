@@ -198,6 +198,7 @@ class ApiClient {
     required int deviceId,
     required String command,
     String params = '',
+    int? visitTenantId,
   }) async {
     AppLogger.instance.command('$command | deviceId=$deviceId | params=$params');
     final json = await _request(
@@ -208,6 +209,7 @@ class ApiClient {
         'command': command,
         'params': params,
       },
+      visitTenantId: visitTenantId,
     );
     return Map<String, dynamic>.from(json['data'] ?? {});
   }
@@ -252,6 +254,8 @@ class ApiClient {
         'topic': topic,
         'payload': jsonEncode(payload),
       },
+      // 自定义指令接口会校验设备归属，必须带设备所在租户，否则报"设备不属于当前租户"。
+      visitTenantId: device.tenantId,
     );
     return Map<String, dynamic>.from(json['data'] ?? {});
   }
@@ -260,6 +264,7 @@ class ApiClient {
     required String sn,
     required int sinceMs,
     required String command,
+    int? visitTenantId,
     Duration timeout = const Duration(seconds: 15),
   }) async {
     final deadline = DateTime.now().add(timeout);
@@ -267,17 +272,21 @@ class ApiClient {
       final json = await _request(
         'GET',
         '/iot/command/page',
-        query: {'pageNo': 1, 'pageSize': 100},
+        // 必须带 sn 让服务端过滤：全平台有 8 万+条指令，只拉前 100 条再本地过滤
+        // 会把目标设备的回执挤掉，导致误判"超时未收到回执"。
+        query: {'pageNo': 1, 'pageSize': 100, 'sn': sn},
+        visitTenantId: visitTenantId,
       );
       final list = (json['data']?['list'] as List?) ?? [];
       for (final item in list) {
         final row = Map<String, dynamic>.from(item as Map);
+        // 保险：服务端已按 sn 过滤，这里再做一次本地校验。
         if (row['sn']?.toString() != sn) continue;
         final createTime = (row['createTime'] as num?)?.toInt() ?? 0;
         if (createTime < sinceMs) continue;
         if (row['command']?.toString() != command) continue;
         final ack = CommandAck.fromJson(row);
-        if (ack.success || ack.failed) return ack;
+        if (ack.settled) return ack;
       }
       await Future<void>.delayed(const Duration(seconds: 1));
     }

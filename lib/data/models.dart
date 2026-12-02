@@ -62,8 +62,16 @@ class CommandAck {
     required this.createTime,
   });
 
-  bool get success => status == 3;
-  bool get failed => status == 2 || status == 4;
+  // 平台存在 status=3 但 failReason 是失败文案（如"15s 未收到 ACK"）的假成功记录，
+  // 必须把这类排除掉，否则会把失败误判为通过。
+  bool get _hasFailText {
+    final r = failReason?.trim() ?? '';
+    return r.isNotEmpty && !r.contains('成功');
+  }
+
+  bool get success => status == 3 && !_hasFailText;
+  bool get failed => (status == 2 || status == 4 || _hasFailText) && !success;
+  bool get settled => success || failed;
 
   factory CommandAck.fromJson(Map<String, dynamic> json) => CommandAck(
         id: (json['id'] as num?)?.toInt() ?? 0,

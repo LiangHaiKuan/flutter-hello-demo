@@ -111,7 +111,8 @@ class TestRunner {
             final d = device!;
             final since = DateTime.now().millisecondsSinceEpoch;
             await api.sendCustomCommand(device: d, dataType: '131');
-            final ack = await api.waitCommandAck(sn: sn, sinceMs: since, command: '自定义指令');
+            final ack = await api.waitCommandAck(
+              sn: sn, sinceMs: since, command: '自定义指令', visitTenantId: d.tenantId);
             if (ack == null) {
               emit(i, status: StepStatus.fail, detail: '心跳指令超时未收到回执');
               failed = true;
@@ -135,8 +136,10 @@ class TestRunner {
             final startDevice = device!;
             baselineAudioId = await api.latestRecordingId(sn, startDevice.tenantId);
             final since = DateTime.now().millisecondsSinceEpoch;
-            await api.sendStandardCommand(deviceId: startDevice.deviceId, command: '开始录音');
-            final ack = await api.waitCommandAck(sn: sn, sinceMs: since, command: '开始录音');
+            await api.sendStandardCommand(
+              deviceId: startDevice.deviceId, command: '开始录音', visitTenantId: startDevice.tenantId);
+            final ack = await api.waitCommandAck(
+              sn: sn, sinceMs: since, command: '开始录音', visitTenantId: startDevice.tenantId);
             if (ack?.success == true) {
               emit(i, status: StepStatus.pass, detail: '开始录音回执成功');
             } else {
@@ -151,8 +154,10 @@ class TestRunner {
           case 5:
             final stopDevice = device!;
             final since = DateTime.now().millisecondsSinceEpoch;
-            await api.sendStandardCommand(deviceId: stopDevice.deviceId, command: '结束录音');
-            final ack = await api.waitCommandAck(sn: sn, sinceMs: since, command: '结束录音');
+            await api.sendStandardCommand(
+              deviceId: stopDevice.deviceId, command: '结束录音', visitTenantId: stopDevice.tenantId);
+            final ack = await api.waitCommandAck(
+              sn: sn, sinceMs: since, command: '结束录音', visitTenantId: stopDevice.tenantId);
             if (ack?.success == true) {
               emit(i, status: StepStatus.pass, detail: '结束录音回执成功');
             } else {

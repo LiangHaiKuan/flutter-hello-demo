@@ -112,6 +112,7 @@ class _CommandPageState extends State<CommandPage> {
             deviceId: device.deviceId,
             command: spec['command']!,
             params: spec['params']!,
+            visitTenantId: device.tenantId,
           );
           ackCommand = spec['command']!;
         }
@@ -119,6 +120,7 @@ class _CommandPageState extends State<CommandPage> {
           sn: sn,
           sinceMs: since,
           command: ackCommand,
+          visitTenantId: device.tenantId,
         );
         final success = ack?.success == true;
         final row = <String, dynamic>{
