@@ -160,7 +160,7 @@ class _CodeListEditorPageState extends State<CodeListEditorPage> {
                 style: const TextStyle(
                     fontFamily: 'monospace', fontSize: 14, height: 1.5),
                 decoration: InputDecoration(
-                  hintText: '例如：\n8691234567890123\nA4X-2026-0001',
+                  hintText: '例如：\nZEEKR20260101800008\nZEEKR20260101800009',
                   border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(10)),
                   contentPadding: const EdgeInsets.all(12),

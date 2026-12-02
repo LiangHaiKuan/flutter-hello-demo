@@ -1,9 +1,8 @@
-name: Build APK
+name: Build C3-4G APK
 
-# 触发方式：推送到 main 分支，或在网页上手动点 "Run workflow"
 on:
   push:
-    branches: [ main ]
+    branches: [ "C3-4G量产工具" ]
   workflow_dispatch:
 
 jobs:
@@ -30,21 +29,27 @@ jobs:
       - name: 查看版本
         run: flutter --version
 
-      - name: 生成安卓工程（与当前 Flutter 版本匹配）
-        run: flutter create --platforms=android --org com.lhk --project-name hello_demo .
+      - name: 生成安卓工程
+        run: flutter create --platforms=android --org com.lhk --project-name c3_4g_production_tool .
 
-      - name: 设置 APP 显示名
-        run: sed -i 's/android:label="hello_demo"/android:label="你好Demo"/' android/app/src/main/AndroidManifest.xml
+      - name: 写入 C3 安卓配置与原生音频代码
+        run: |
+          cp ci/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
+          mkdir -p android/app/src/main/kotlin/com/lhk/c3_4g_production_tool
+          cp ci/MainActivity.kt android/app/src/main/kotlin/com/lhk/c3_4g_production_tool/MainActivity.kt
 
       - name: 拉取依赖
         run: flutter pub get
 
+      - name: 静态检查
+        run: flutter analyze
+
       - name: 编译 Debug APK
         run: flutter build apk --debug
 
-      - name: 上传 APK（可下载）
+      - name: 上传 APK
         uses: actions/upload-artifact@v4
         with:
-          name: hello-demo-debug-apk
+          name: c3-4g-production-tool-apk
           path: build/app/outputs/flutter-apk/app-debug.apk
           retention-days: 30

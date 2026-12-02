@@ -1,0 +1,308 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:http/http.dart' as http;
+
+import '../core/config.dart';
+import '../core/logger.dart';
+import 'models.dart';
+
+class ApiException implements Exception {
+  final String message;
+  final int? statusCode;
+
+  const ApiException(this.message, {this.statusCode});
+
+  @override
+  String toString() => message;
+}
+
+class ApiClient {
+  ApiClient({
+    String? baseUrl,
+    String? username,
+    String? password,
+    String? tenantId,
+  })  : baseUrl = baseUrl ?? AppConfig.defaultBaseUrl,
+        username = username ?? AppConfig.defaultUsername,
+        password = password ?? AppConfig.defaultPassword,
+        tenantId = tenantId ?? AppConfig.defaultTenantId;
+
+  final String baseUrl;
+  final String username;
+  final String password;
+  final String tenantId;
+
+  String? _accessToken;
+  DateTime? _tokenExpiry;
+  final http.Client _http = http.Client();
+
+  String get _root => baseUrl.endsWith('/') ? baseUrl.substring(0, baseUrl.length - 1) : baseUrl;
+
+  Future<void> login() async {
+    final response = await _http.post(
+      Uri.parse('$_root/system/auth/login'),
+      headers: {'tenant-id': tenantId, 'Content-Type': 'application/json'},
+      body: jsonEncode({'username': username, 'password': password}),
+    ).timeout(const Duration(seconds: 20));
+    final json = _decode(response);
+    if (json['code'] != 0 || json['data'] is! Map) {
+      throw ApiException('登录失败：${json['msg'] ?? '未知错误'}');
+    }
+    final data = json['data'] as Map;
+    _accessToken = data['accessToken']?.toString();
+    final expires = (data['expiresTime'] as num?)?.toInt() ?? 0;
+    _tokenExpiry = expires > 0
+        ? DateTime.fromMillisecondsSinceEpoch(expires)
+        : DateTime.now().add(const Duration(minutes: 15));
+    AppLogger.instance.info('平台登录成功');
+  }
+
+  Future<void> _ensureLogin() async {
+    if (_accessToken == null ||
+        _tokenExpiry == null ||
+        DateTime.now().isAfter(_tokenExpiry!.subtract(const Duration(minutes: 1)))) {
+      await login();
+    }
+  }
+
+  Future<Map<String, dynamic>> _request(
+    String method,
+    String path, {
+    Map<String, dynamic>? query,
+    Map<String, dynamic>? body,
+    int? visitTenantId,
+    bool retryAuth = true,
+  }) async {
+    await _ensureLogin();
+    final uri = Uri.parse('$_root$path').replace(queryParameters: query);
+    final headers = <String, String>{
+      'tenant-id': tenantId,
+      'Authorization': 'Bearer $_accessToken',
+      'Content-Type': 'application/json',
+    };
+    if (visitTenantId != null) headers['visit-tenant-id'] = '$visitTenantId';
+
+    final request = http.Request(method, uri);
+    request.headers.addAll(headers);
+    if (body != null) request.body = jsonEncode(body);
+
+    try {
+      final streamed = await _http.send(request).timeout(const Duration(seconds: 20));
+      final response = await http.Response.fromStream(streamed);
+      final json = _decode(response);
+      if ((response.statusCode == 401 || json['code'] == 401) && retryAuth) {
+        _accessToken = null;
+        await login();
+        return _request(
+          method,
+          path,
+          query: query,
+          body: body,
+          visitTenantId: visitTenantId,
+          retryAuth: false,
+        );
+      }
+      if (response.statusCode >= 400 || json['code'] != 0) {
+        throw ApiException(
+          '接口失败：${json['msg'] ?? 'HTTP ${response.statusCode}'}',
+          statusCode: response.statusCode,
+        );
+      }
+      return json;
+    } on TimeoutException {
+      throw const ApiException('网络超时，请检查手机网络');
+    } on SocketException {
+      throw const ApiException('网络连接失败，请检查手机网络');
+    }
+  }
+
+  Map<String, dynamic> _decode(http.Response response) {
+    try {
+      final value = jsonDecode(response.body);
+      if (value is Map<String, dynamic>) return value;
+      throw const FormatException('返回不是 JSON 对象');
+    } catch (_) {
+      throw ApiException('服务器返回异常：HTTP ${response.statusCode}');
+    }
+  }
+
+  Future<DeviceInfo> queryDevice(String sn) async {
+    final json = await _request(
+      'GET',
+      '/iot/heartbeat-log/page',
+      query: {'pageNo': 1, 'pageSize': 20, 'sn': sn},
+    );
+    final list = (json['data']?['list'] as List?) ?? [];
+    if (list.isEmpty) throw ApiException('没有查到 SM 码 $sn 的心跳报文');
+    final latest = Map<String, dynamic>.from(list.first as Map);
+    Map<String, dynamic>? full;
+    for (final item in list) {
+      final row = Map<String, dynamic>.from(item as Map);
+      final raw = _parseRaw(row['rawPayload']);
+      if (raw['dataType']?.toString() == '002') {
+        full = raw;
+        break;
+      }
+    }
+    final raw = full ?? _parseRaw(latest['rawPayload']);
+    return DeviceInfo(
+      sn: latest['sn']?.toString() ?? sn,
+      deviceId: (latest['deviceId'] as num).toInt(),
+      deviceNo: latest['deviceNo']?.toString() ?? '',
+      tenantId: (latest['tenantId'] as num?)?.toInt() ?? 1,
+      heartbeat: latest,
+      rawPayload: raw,
+    );
+  }
+
+  Map<String, dynamic> _parseRaw(dynamic raw) {
+    if (raw is Map) return Map<String, dynamic>.from(raw);
+    if (raw is String) {
+      try {
+        final value = jsonDecode(raw);
+        if (value is Map) return Map<String, dynamic>.from(value);
+      } catch (_) {}
+    }
+    return {};
+  }
+
+  Future<List<RecordingInfo>> queryRecordings(
+    String sn, {
+    required int tenantId,
+    int pageSize = 30,
+  }) async {
+    final json = await _request(
+      'GET',
+      '/iot/recording/slice-page',
+      query: {'pageNo': 1, 'pageSize': pageSize, 'sn': sn, 'fileName': ''},
+      visitTenantId: tenantId,
+    );
+    final list = (json['data']?['list'] as List?) ?? [];
+    return list
+        .map((e) => RecordingInfo.fromJson(Map<String, dynamic>.from(e as Map)))
+        .toList();
+  }
+
+  Future<int> latestRecordingId(String sn, int tenantId) async {
+    final list = await queryRecordings(sn, tenantId: tenantId, pageSize: 1);
+    return list.isEmpty ? 0 : list.first.id;
+  }
+
+  Future<Map<String, dynamic>> sendStandardCommand({
+    required int deviceId,
+    required String command,
+    String params = '',
+  }) async {
+    AppLogger.instance.command('$command | deviceId=$deviceId | params=$params');
+    final json = await _request(
+      'POST',
+      '/iot/my-device/send-command',
+      body: {
+        'deviceIds': [deviceId],
+        'command': command,
+        'params': params,
+      },
+    );
+    return Map<String, dynamic>.from(json['data'] ?? {});
+  }
+
+  Future<Map<String, dynamic>> sendCustomCommand({
+    required DeviceInfo device,
+    required String dataType,
+    Map<String, dynamic> paras = const {},
+    String protocol = AppConfig.defaultProtocol,
+  }) async {
+    final now = DateTime.now().millisecondsSinceEpoch.toString();
+    final String topic;
+    final Map<String, dynamic> payload;
+    if (protocol == 'self4g') {
+      final target = device.deviceNo.isNotEmpty ? device.deviceNo : device.sn;
+      topic = '\$sys/devices/10001/$target/commands/request_id=$now';
+      payload = {
+        'messageID': now,
+        'messageId': now,
+        'deviceID': target,
+        'deviceSN': device.sn,
+        'deviceType': '4G',
+        'dataType': dataType,
+        'code': 1,
+        'paras': paras,
+      };
+    } else {
+      topic = 'devices/XiaoLiu/4g/${device.deviceNo}/topic/cmd';
+      payload = {
+        'cmd': dataType,
+        'timestamp': DateTime.now().millisecondsSinceEpoch ~/ 1000,
+      };
+    }
+    AppLogger.instance.command(
+      '自定义指令 dataType=$dataType | protocol=$protocol | ${device.sn}',
+    );
+    final json = await _request(
+      'POST',
+      '/iot/my-device/send-custom-command',
+      body: {
+        'deviceId': device.deviceId,
+        'topic': topic,
+        'payload': jsonEncode(payload),
+      },
+    );
+    return Map<String, dynamic>.from(json['data'] ?? {});
+  }
+
+  Future<CommandAck?> waitCommandAck({
+    required String sn,
+    required int sinceMs,
+    required String command,
+    Duration timeout = const Duration(seconds: 15),
+  }) async {
+    final deadline = DateTime.now().add(timeout);
+    while (DateTime.now().isBefore(deadline)) {
+      final json = await _request(
+        'GET',
+        '/iot/command/page',
+        query: {'pageNo': 1, 'pageSize': 100},
+      );
+      final list = (json['data']?['list'] as List?) ?? [];
+      for (final item in list) {
+        final row = Map<String, dynamic>.from(item as Map);
+        if (row['sn']?.toString() != sn) continue;
+        final createTime = (row['createTime'] as num?)?.toInt() ?? 0;
+        if (createTime < sinceMs) continue;
+        if (row['command']?.toString() != command) continue;
+        final ack = CommandAck.fromJson(row);
+        if (ack.success || ack.failed) return ack;
+      }
+      await Future<void>.delayed(const Duration(seconds: 1));
+    }
+    return null;
+  }
+
+  Future<File> downloadAudio({
+    required int audioId,
+    required int tenantId,
+    required File output,
+  }) async {
+    await _ensureLogin();
+    final uri = Uri.parse('$_root/iot/audio/download').replace(
+      queryParameters: {'refType': 'SLICE', 'id': '$audioId'},
+    );
+    final request = http.Request('GET', uri);
+    request.headers['tenant-id'] = tenantId;
+    request.headers['visit-tenant-id'] = '$tenantId';
+    request.headers['Authorization'] = 'Bearer $_accessToken';
+    final response = await _http.send(request).timeout(const Duration(seconds: 30));
+    if (response.statusCode >= 400) {
+      throw ApiException('音频下载失败：HTTP ${response.statusCode}');
+    }
+    final bytes = await response.stream.toBytes();
+    await output.parent.create(recursive: true);
+    await output.writeAsBytes(bytes, flush: true);
+    AppLogger.instance.info('音频下载完成：${output.path}（${bytes.length} 字节）');
+    return output;
+  }
+
+  void close() => _http.close();
+}

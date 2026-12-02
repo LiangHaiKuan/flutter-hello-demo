@@ -10,7 +10,7 @@ import 'package:path_provider/path_provider.dart';
 /// 默认值：自动扫描开、防重复开、扫码个数 10、间隔 600ms、码文本处理全关。
 /// 扫码个数设为 1 时，扫码页扫到第一个码会自动返回（无需点确定）。
 class ScanInputStore extends ChangeNotifier {
-  ScanInputStore({this.seriesId = 'demo'});
+  ScanInputStore({this.seriesId = 'c3'});
 
   final String seriesId;
 

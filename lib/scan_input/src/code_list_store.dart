@@ -11,7 +11,7 @@ import 'package:path_provider/path_provider.dart';
 /// - 白名单启用后，不在名单内的码被拦截；
 /// - 黑名单优先。两者都不启用 = 不限制。
 class CodeListStore extends ChangeNotifier {
-  CodeListStore({this.seriesId = 'demo'});
+  CodeListStore({this.seriesId = 'c3'});
 
   final String seriesId;
 

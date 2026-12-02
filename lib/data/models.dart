@@ -1,0 +1,146 @@
+class DeviceInfo {
+  final String sn;
+  final int deviceId;
+  final String deviceNo;
+  final int tenantId;
+  final Map<String, dynamic> heartbeat;
+  final Map<String, dynamic> rawPayload;
+
+  const DeviceInfo({
+    required this.sn,
+    required this.deviceId,
+    required this.deviceNo,
+    required this.tenantId,
+    required this.heartbeat,
+    required this.rawPayload,
+  });
+
+  bool get online => heartbeat['onlineStatus'] == 1;
+  int get rssi => (rawPayload['4g_rssi'] as num?)?.toInt() ?? 0;
+  String get firmware => rawPayload['deviceVer']?.toString() ?? '';
+}
+
+class RecordingInfo {
+  final int id;
+  final String sn;
+  final String fileName;
+  final int sampleRate;
+  final int createTime;
+  final int uploadTime;
+
+  const RecordingInfo({
+    required this.id,
+    required this.sn,
+    required this.fileName,
+    required this.sampleRate,
+    required this.createTime,
+    required this.uploadTime,
+  });
+
+  factory RecordingInfo.fromJson(Map<String, dynamic> json) => RecordingInfo(
+        id: (json['id'] as num).toInt(),
+        sn: json['sn']?.toString() ?? '',
+        fileName: json['fileName']?.toString() ?? '',
+        sampleRate: (json['sampleRate'] as num?)?.toInt() ?? 0,
+        createTime: (json['createTime'] as num?)?.toInt() ?? 0,
+        uploadTime: (json['uploadTime'] as num?)?.toInt() ?? 0,
+      );
+}
+
+class CommandAck {
+  final int id;
+  final String command;
+  final int status;
+  final String? failReason;
+  final int createTime;
+
+  const CommandAck({
+    required this.id,
+    required this.command,
+    required this.status,
+    required this.failReason,
+    required this.createTime,
+  });
+
+  bool get success => status == 3;
+  bool get failed => status == 2 || status == 4;
+
+  factory CommandAck.fromJson(Map<String, dynamic> json) => CommandAck(
+        id: (json['id'] as num?)?.toInt() ?? 0,
+        command: json['command']?.toString() ?? '',
+        status: (json['status'] as num?)?.toInt() ?? 0,
+        failReason: json['failReason']?.toString(),
+        createTime: (json['createTime'] as num?)?.toInt() ?? 0,
+      );
+}
+
+class TestRecord {
+  final String sn;
+  final String result;
+  final String audioResult;
+  final double audioMetric;
+  final double peakFrequency;
+  final DateTime createdAt;
+  final Map<String, dynamic> heartbeat;
+
+  const TestRecord({
+    required this.sn,
+    required this.result,
+    required this.audioResult,
+    required this.audioMetric,
+    required this.peakFrequency,
+    required this.createdAt,
+    required this.heartbeat,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'sn': sn,
+        'result': result,
+        'audioResult': audioResult,
+        'audioMetric': audioMetric,
+        'peakFrequency': peakFrequency,
+        'createdAt': createdAt.toIso8601String(),
+        'heartbeat': heartbeat,
+      };
+
+  factory TestRecord.fromJson(Map<String, dynamic> json) => TestRecord(
+        sn: json['sn']?.toString() ?? '',
+        result: json['result']?.toString() ?? '',
+        audioResult: json['audioResult']?.toString() ?? '',
+        audioMetric: (json['audioMetric'] as num?)?.toDouble() ?? 0,
+        peakFrequency: (json['peakFrequency'] as num?)?.toDouble() ?? 0,
+        createdAt: DateTime.tryParse(json['createdAt']?.toString() ?? '') ??
+            DateTime.now(),
+        heartbeat: Map<String, dynamic>.from(json['heartbeat'] ?? {}),
+      );
+}
+
+class CommandBatchRecord {
+  final String id;
+  final String command;
+  final DateTime createdAt;
+  final List<Map<String, dynamic>> rows;
+
+  const CommandBatchRecord({
+    required this.id,
+    required this.command,
+    required this.createdAt,
+    required this.rows,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'command': command,
+        'createdAt': createdAt.toIso8601String(),
+        'rows': rows,
+      };
+
+  factory CommandBatchRecord.fromJson(Map<String, dynamic> json) =>
+      CommandBatchRecord(
+        id: json['id']?.toString() ?? '',
+        command: json['command']?.toString() ?? '',
+        createdAt: DateTime.tryParse(json['createdAt']?.toString() ?? '') ??
+            DateTime.now(),
+        rows: List<Map<String, dynamic>>from(json['rows'] ?? []),
+      );
+}

@@ -29,8 +29,8 @@ class ScanInput {
   ScanInput._();
 
   /// 全局共享的配置与名单仓库（跨次进入保持，且已落盘）。
-  static final ScanInputStore config = ScanInputStore();
-  static final CodeListStore codeLists = CodeListStore();
+  static final ScanInputStore config = ScanInputStore(seriesId: 'c3');
+  static final CodeListStore codeLists = CodeListStore(seriesId: 'c3');
 
   /// 打开扫码输入页，返回结果码列表（一行一个）。
   /// 用户按系统返回键取消时返回 null。
