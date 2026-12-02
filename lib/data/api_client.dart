@@ -76,7 +76,11 @@ class ApiClient {
     bool retryAuth = true,
   }) async {
     await _ensureLogin();
-    final uri = Uri.parse('$_root$path').replace(queryParameters: query);
+    // Dart 的 Uri.queryParameters 只接受 String/Iterable<String>，
+    // 传 int（如 pageNo: 1）会抛 type 'int' is not a subtype of type 'Iterable<dynamic>'。
+    // 这里统一把值转成字符串，调用方可以放心传数字。
+    final safeQuery = query?.map((key, value) => MapEntry(key, value?.toString()));
+    final uri = Uri.parse('$_root$path').replace(queryParameters: safeQuery);
     final headers = <String, String>{
       'tenant-id': tenantId,
       'Authorization': 'Bearer $_accessToken',

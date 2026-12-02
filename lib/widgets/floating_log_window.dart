@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../core/logger.dart';
 
@@ -26,6 +27,10 @@ class _FloatingLogPanel extends StatefulWidget {
 }
 
 class _FloatingLogPanelState extends State<_FloatingLogPanel> {
+  static const double _handle = 16.0; // 缩放热区宽度，加大到 16px 便于手指拖动
+  static const double _minW = 240.0;
+  static const double _minH = 140.0;
+
   Offset _position = const Offset(24, 80);
   Size _size = const Size(520, 300);
   bool _minimized = false;
@@ -64,11 +69,44 @@ class _FloatingLogPanelState extends State<_FloatingLogPanel> {
       if (edge.contains('right')) right += details.delta.dx;
       if (edge.contains('top')) top += details.delta.dy;
       if (edge.contains('bottom')) bottom += details.delta.dy;
-      if (right - left < 260) right = left + 260;
-      if (bottom - top < 120) bottom = top + 120;
+      if (right - left < _minW) {
+        if (edge.contains('left')) left = right - _minW;
+        if (edge.contains('right')) right = left + _minW;
+      }
+      if (bottom - top < _minH) {
+        if (edge.contains('top')) top = bottom - _minH;
+        if (edge.contains('bottom')) bottom = top + _minH;
+      }
       _position = Offset(left, top);
       _size = Size(right - left, bottom - top);
     });
+  }
+
+  Widget _handleBox(String edge) {
+    final isVertical = edge.contains('left') || edge.contains('right');
+    return Positioned(
+      left: edge.contains('left') ? 0 : (edge.contains('right') ? null : _handle),
+      right: edge.contains('right') ? 0 : null,
+      top: edge.contains('top') ? 0 : (edge.contains('bottom') ? null : _handle),
+      bottom: edge.contains('bottom') ? 0 : null,
+      width: isVertical ? _handle : null,
+      height: isVertical ? null : _handle,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onPanUpdate: (d) => _resize(edge, d),
+        child: Container(color: Colors.transparent),
+      ),
+    );
+  }
+
+  void _copyLine(String line) {
+    Clipboard.setData(ClipboardData(text: line));
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      const SnackBar(
+        content: Text('已复制该行日志'),
+        duration: Duration(milliseconds: 800),
+      ),
+    );
   }
 
   @override
@@ -76,8 +114,8 @@ class _FloatingLogPanelState extends State<_FloatingLogPanel> {
     final screen = MediaQuery.of(context).size;
     final left = _position.dx.clamp(0.0, (screen.width - 80).clamp(0.0, double.infinity));
     final top = _position.dy.clamp(0.0, (screen.height - 80).clamp(0.0, double.infinity));
-    final width = _minimized ? 260.0 : _size.width.clamp(260.0, screen.width);
-    final height = _minimized ? 48.0 : _size.height.clamp(120.0, screen.height);
+    final width = _minimized ? 260.0 : _size.width.clamp(_minW, screen.width);
+    final height = _minimized ? 48.0 : _size.height.clamp(_minH, screen.height);
 
     return Positioned(
       left: left,
@@ -88,49 +126,11 @@ class _FloatingLogPanelState extends State<_FloatingLogPanel> {
         elevation: 8,
         borderRadius: BorderRadius.circular(8),
         color: const Color(0xFFF7F9FC),
+        clipBehavior: Clip.antiAlias,
         child: Stack(
           children: [
-            Positioned(
-              left: 0,
-              top: 0,
-              bottom: 0,
-              width: 8,
-              child: GestureDetector(
-                behavior: HitTestBehavior.translucent,
-                onPanUpdate: (d) => _resize('left', d),
-              ),
-            ),
-            Positioned(
-              right: 0,
-              top: 0,
-              bottom: 0,
-              width: 8,
-              child: GestureDetector(
-                behavior: HitTestBehavior.translucent,
-                onPanUpdate: (d) => _resize('right', d),
-              ),
-            ),
-            Positioned(
-              left: 0,
-              right: 0,
-              top: 0,
-              height: 8,
-              child: GestureDetector(
-                behavior: HitTestBehavior.translucent,
-                onPanUpdate: (d) => _resize('top', d),
-              ),
-            ),
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              height: 8,
-              child: GestureDetector(
-                behavior: HitTestBehavior.translucent,
-                onPanUpdate: (d) => _resize('bottom', d),
-              ),
-            ),
             Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 GestureDetector(
                   behavior: HitTestBehavior.opaque,
@@ -143,7 +143,20 @@ class _FloatingLogPanelState extends State<_FloatingLogPanel> {
                       children: [
                         const Icon(Icons.terminal, size: 18),
                         const SizedBox(width: 6),
-                        const Expanded(child: Text('调试日志（可拖动/四边缩放）')),
+                        const Expanded(child: Text('调试日志（拖动标题移动 / 四边缩放）')),
+                        IconButton(
+                          tooltip: '复制全部日志',
+                          icon: const Icon(Icons.copy_all, size: 18),
+                          onPressed: () {
+                            Clipboard.setData(ClipboardData(text: AppLogger.instance.exportText()));
+                            ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                              const SnackBar(
+                                content: Text('已复制全部日志'),
+                                duration: Duration(milliseconds: 800),
+                              ),
+                            );
+                          },
+                        ),
                         IconButton(
                           tooltip: '清空',
                           icon: const Icon(Icons.delete_outline, size: 18),
@@ -178,14 +191,31 @@ class _FloatingLogPanelState extends State<_FloatingLogPanel> {
                       controller: _scroll,
                       padding: const EdgeInsets.all(8),
                       itemCount: AppLogger.instance.lines.length,
-                      itemBuilder: (context, index) => Text(
-                        AppLogger.instance.lines[index],
-                        style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
-                      ),
+                      itemBuilder: (context, index) {
+                        final line = AppLogger.instance.lines[index];
+                        return GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onLongPress: () => _copyLine(line),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 2),
+                            child: Text(
+                              line,
+                              style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
+                            ),
+                          ),
+                        );
+                      },
                     ),
                   ),
               ],
             ),
+            // 缩放热区放在最上层，确保能接收到拖拽手势
+            if (!_minimized) ...[
+              _handleBox('left'),
+              _handleBox('right'),
+              _handleBox('top'),
+              _handleBox('bottom'),
+            ],
           ],
         ),
       ),
