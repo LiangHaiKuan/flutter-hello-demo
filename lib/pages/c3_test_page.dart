@@ -34,6 +34,7 @@ class _C3TestPageState extends State<C3TestPage> {
   bool _running = false;
   bool? _passed;
   File? _audioFile;
+  int _recordPage = 0;
 
   @override
   void initState() {
@@ -78,10 +79,10 @@ class _C3TestPageState extends State<C3TestPage> {
   }
 
   TestConfig _config() => TestConfig(
-        rssiThreshold: int.tryParse(_rssi.text) ?? 60,
-        playDurationMs: int.tryParse(_playMs.text) ?? 2000,
-        waitSeconds: int.tryParse(_wait.text) ?? 10,
-        audioThreshold: double.tryParse(_audioThreshold.text) ?? 0.15,
+        rssiThreshold: (int.tryParse(_rssi.text) ?? 60).clamp(0, 100).toInt(),
+        playDurationMs: (int.tryParse(_playMs.text) ?? 2000).clamp(100, 60000).toInt(),
+        waitSeconds: (int.tryParse(_wait.text) ?? 10).clamp(1, 300).toInt(),
+        audioThreshold: (double.tryParse(_audioThreshold.text) ?? 0.15).clamp(0.0, 1.0).toDouble(),
       );
 
   Future<void> _scan() async {
@@ -325,8 +326,26 @@ class _C3TestPageState extends State<C3TestPage> {
           title: '记录容器',
           child: Column(
             children: [
-              RecordTable(rows: RecordStore.instance.testRecordsTable()),
+              RecordTable(rows: RecordStore.instance.testRecordsTable(page: _recordPage)),
               const SizedBox(height: 8),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  IconButton(
+                    tooltip: '上一页',
+                    onPressed: _recordPage > 0 ? () => setState(() => _recordPage--) : null,
+                    icon: const Icon(Icons.chevron_left),
+                  ),
+                  Text('第 ${_recordPage + 1} 页 / ${(RecordStore.instance.testRecords.length / 10).ceil().clamp(1, 9999)} 页'),
+                  IconButton(
+                    tooltip: '下一页',
+                    onPressed: (_recordPage + 1) * 10 < RecordStore.instance.testRecords.length
+                        ? () => setState(() => _recordPage++)
+                        : null,
+                    icon: const Icon(Icons.chevron_right),
+                  ),
+                ],
+              ),
               Wrap(
                 spacing: 8,
                 runSpacing: 8,

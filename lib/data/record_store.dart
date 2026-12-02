@@ -108,11 +108,12 @@ class RecordStore extends ChangeNotifier {
     return keys;
   }
 
-  List<List<dynamic>> testRecordsTable() {
+  List<List<dynamic>> testRecordsTable({int page = 0}) {
     final heartbeatKeys = heartbeatColumns();
+    final safePage = page < 0 ? 0 : page;
     return [
       ['SM码', '总结果', '音频分析', '音频指标', '响应频率(Hz)', '测试时间', ...heartbeatKeys],
-      for (final r in testRecords.take(10))
+      for (final r in testRecords.skip(safePage * 10).take(10))
         [
           r.sn,
           r.result,
