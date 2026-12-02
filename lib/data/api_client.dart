@@ -800,7 +800,13 @@ class ApiClient {
       queryParameters: {'refType': 'SLICE', 'id': '$audioId'},
     );
     final request = http.Request('GET', uri);
-    request.headers['tenant-id'] = '$tenantId';
+    // 这个接口的租户头和查询类接口**不一样**，很容易踩：
+    //   tenant-id       = 登录账号自己的租户（admin 属于 1），不能填设备租户
+    //   visit-tenant-id = 设备所在租户（用来切数据域）
+    // 一旦把设备租户填进 tenant-id，服务端判成"越权访问其它租户"，
+    // 而且是 HTTP 200 + 一小段 JSON 正文拒绝（66 字节）：
+    //   {"code":403,"msg":"您无权访问该租户的数据","data":null}
+    request.headers['tenant-id'] = s.cfg.tenantId;
     request.headers['visit-tenant-id'] = '$tenantId';
     request.headers['Authorization'] = 'Bearer ${s.token}';
     final response = await s.httpClient.send(request).timeout(const Duration(seconds: 30));
@@ -808,10 +814,50 @@ class ApiClient {
       throw ApiException('音频下载失败：HTTP ${response.statusCode}');
     }
     final bytes = await response.stream.toBytes();
+    final contentType = response.headers['content-type'] ?? '';
+    if (!_looksLikeAudio(bytes)) {
+      // 不拦下来就会把 JSON 错误体存成 .ogg，等到分析阶段才由
+      // MediaExtractor 报 Failed to instantiate extractor，真实原因全丢了。
+      throw ApiException(_badAudioMessage(bytes, contentType));
+    }
     await output.parent.create(recursive: true);
     await output.writeAsBytes(bytes, flush: true);
-    AppLogger.instance.info('音频下载完成：${output.path}（${bytes.length} 字节）');
+    AppLogger.instance.info(
+      '音频下载完成：${output.path}（${bytes.length} 字节，$contentType）',
+    );
     return output;
+  }
+
+  /// 录音文件一定以 OggS / RIFF / fLaC / ID3 / mp3 帧头开头，且远大于 1KB。
+  /// 服务端出错时返回的是 HTTP 200 + 一小段 JSON，靠这个判定挡掉。
+  static bool _looksLikeAudio(List<int> bytes) {
+    if (bytes.length < 512) return false;
+    bool at(int offset, List<int> sig) {
+      if (bytes.length < offset + sig.length) return false;
+      for (var i = 0; i < sig.length; i++) {
+        if (bytes[offset + i] != sig[i]) return false;
+      }
+      return true;
+    }
+
+    if (at(0, [0x4F, 0x67, 0x67, 0x53])) return true; // OggS
+    if (at(0, [0x52, 0x49, 0x46, 0x46])) return true; // RIFF
+    if (at(0, [0x66, 0x4C, 0x61, 0x43])) return true; // fLaC
+    if (at(0, [0x49, 0x44, 0x33])) return true; // ID3
+    if (bytes[0] == 0xFF && (bytes[1] & 0xE0) == 0xE0) return true; // mp3 帧
+    return false;
+  }
+
+  static String _badAudioMessage(List<int> bytes, String contentType) {
+    try {
+      final json = jsonDecode(utf8.decode(bytes, allowMalformed: true));
+      if (json is Map) {
+        final msg = json['msg']?.toString() ?? '';
+        final code = json['code']?.toString() ?? '';
+        return '音频下载被服务器拒绝（code=$code）：$msg';
+      }
+    } catch (_) {}
+    return '音频下载内容异常：${bytes.length} 字节，类型=${contentType.isEmpty ? '未知' : contentType}';
   }
 
   /// 测试某个平台是否能登录（平台管理页"测试连接"用）。
