@@ -33,6 +33,8 @@ class DispatchOutcome {
     required this.rejected,
     required this.tried,
     this.platformId = '',
+    this.rejectReason,
+    this.offline = false,
   });
 
   /// 平台返回的原始 data（含 success/failed 计数）。
@@ -49,6 +51,12 @@ class DispatchOutcome {
   /// 依次尝试过的平台显示名，用于日志与报错。
   final List<String> tried;
 
+  /// 平台写入回执表的原文原因（如"当前设备不在线，不能下发指令"）。
+  final String? rejectReason;
+
+  /// 平台明确告知设备整体离线（不是"在别的环境"）。此时换平台重试没有意义。
+  final bool offline;
+
   Map<String, dynamic> get raw => data;
 }
 
@@ -57,7 +65,7 @@ class _Session {
   _Session(this.cfg);
 
   final PlatformConfig cfg;
-  final http.Client http = http.Client();
+  final http.Client httpClient = http.Client();
 
   String? token;
   DateTime? expiry;
@@ -149,7 +157,7 @@ class ApiClient {
   Future<void> _loginOn(int index) async {
     final s = _sessions[index];
     try {
-      final response = await s.http.post(
+      final response = await s.httpClient.post(
         Uri.parse('${s.root}/system/auth/login'),
         headers: {'tenant-id': s.cfg.tenantId, 'Content-Type': 'application/json'},
         body: jsonEncode({'username': s.cfg.username, 'password': s.cfg.password}),
@@ -203,7 +211,7 @@ class ApiClient {
     if (okCount == 0) {
       throw ApiException(
         _sessions.length == 1
-            ? '${errors.first}'
+            ? errors.first
             : '所有平台都登录失败：\n${errors.join('\n')}',
       );
     }
@@ -253,7 +261,7 @@ class ApiClient {
     if (body != null) request.body = jsonEncode(body);
 
     try {
-      final streamed = await s.http.send(request).timeout(const Duration(seconds: 20));
+      final streamed = await s.httpClient.send(request).timeout(const Duration(seconds: 20));
       final response = await http.Response.fromStream(streamed);
       final json = _decode(response);
       if ((response.statusCode == 401 || json['code'] == 401) && retryAuth) {
@@ -433,11 +441,13 @@ class ApiClient {
     String params = '',
     int? visitTenantId,
     String? sn,
+    int baselineId = 0,
   }) async {
     final order = _dispatchOrder(sn);
     final tried = <String>[];
     var lastData = <String, dynamic>{};
     var lastIndex = order.first;
+    String? lastReason;
     for (final idx in order) {
       final s = _sessions[idx];
       if (!s.usable) continue;
@@ -471,9 +481,41 @@ class ApiClient {
             tried: tried,
           );
         }
+
+        // 拒收：把平台写进回执表的原文原因读出来。这能区分两种完全不同的情况：
+        //  a) "设备未连接当前环境的 MQTT 服务" -> 设备在别的平台，换下一个继续试；
+        //  b) "当前设备不在线，不能下发指令"      -> 设备整体离线，换平台也没用，直接结束。
+        // 拒收回执是【立即】写入的，所以这次多查一次几乎不增加耗时。
+        String? reason;
+        if (sn != null && sn.isNotEmpty) {
+          reason = await _recentRejectReason(
+            index: idx,
+            sn: sn,
+            command: command,
+            visitTenantId: visitTenantId,
+            baselineId: baselineId,
+          );
+        }
+        if (reason != null) lastReason = reason;
         AppLogger.instance.command(
-          '平台 ${s.cfg.displayName} 拒收 $command（设备不在此环境），换下一个平台',
+          '平台 ${s.cfg.displayName} 拒收 $command'
+          '（${reason ?? '设备可能不在此环境'}），换下一个平台',
         );
+        if (reason != null && reason.contains('不在线')) {
+          AppLogger.instance.error(
+            '设备整体离线，停止换平台：$command | $reason',
+          );
+          return DispatchOutcome(
+            data: data,
+            platformIndex: idx,
+            platformName: s.cfg.displayName,
+            platformId: s.cfg.id,
+            rejected: true,
+            tried: tried,
+            rejectReason: reason,
+            offline: true,
+          );
+        }
       } catch (e) {
         AppLogger.instance.error('平台 ${s.cfg.displayName} 下发异常：$e');
       }
@@ -488,7 +530,41 @@ class ApiClient {
       platformId: _sessions[lastIndex].cfg.id,
       rejected: true,
       tried: tried,
+      rejectReason: lastReason,
     );
+  }
+
+  /// 读该设备最近一次（本次下发之后）同命令回执的失败原因。
+  Future<String?> _recentRejectReason({
+    required int index,
+    required String sn,
+    required String command,
+    int? visitTenantId,
+    int baselineId = 0,
+  }) async {
+    try {
+      final json = await _requestOn(
+        index,
+        'GET',
+        '/iot/command/page',
+        query: {'pageNo': 1, 'pageSize': 5, 'sn': sn},
+        visitTenantId: visitTenantId,
+      );
+      final list = (json['data']?['list'] as List?) ?? [];
+      final cutoff = DateTime.now().millisecondsSinceEpoch - 30000;
+      for (final item in list) {
+        final row = Map<String, dynamic>.from(item as Map);
+        if (row['sn']?.toString() != sn) continue;
+        if (row['command']?.toString() != command) continue;
+        final id = (row['id'] as num?)?.toInt() ?? 0;
+        if (baselineId > 0 && id <= baselineId) continue;
+        final ct = (row['createTime'] as num?)?.toInt() ?? 0;
+        if (baselineId <= 0 && ct < cutoff) continue;
+        final reason = row['failReason']?.toString() ?? '';
+        return reason.isEmpty ? null : reason;
+      }
+    } catch (_) {}
+    return null;
   }
 
   /// 下发自定义指令（如自研 4G 协议的心跳 dataType=131）。
@@ -727,7 +803,7 @@ class ApiClient {
     request.headers['tenant-id'] = '$tenantId';
     request.headers['visit-tenant-id'] = '$tenantId';
     request.headers['Authorization'] = 'Bearer ${s.token}';
-    final response = await s.http.send(request).timeout(const Duration(seconds: 30));
+    final response = await s.httpClient.send(request).timeout(const Duration(seconds: 30));
     if (response.statusCode >= 400) {
       throw ApiException('音频下载失败：HTTP ${response.statusCode}');
     }
@@ -742,7 +818,7 @@ class ApiClient {
   Future<String> testPlatform(PlatformConfig cfg) async {
     final temp = _Session(cfg);
     try {
-      final response = await temp.http.post(
+      final response = await temp.httpClient.post(
         Uri.parse('${temp.root}/system/auth/login'),
         headers: {'tenant-id': cfg.tenantId, 'Content-Type': 'application/json'},
         body: jsonEncode({'username': cfg.username, 'password': cfg.password}),
@@ -755,13 +831,13 @@ class ApiClient {
     } catch (e) {
       return '连接失败：$e';
     } finally {
-      temp.http.close();
+      temp.httpClient.close();
     }
   }
 
   void close() {
     for (final s in _sessions) {
-      s.http.close();
+      s.httpClient.close();
     }
   }
 }

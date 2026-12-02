@@ -166,6 +166,7 @@ class TestRunner {
               command: '开始录音',
               visitTenantId: startDevice.tenantId,
               sn: sn,
+              baselineId: baselineId,
             );
             // 平台拒收时回执是【立即】写入的（实测 0 秒内就有），
             // 所以用短超时去取，就能拿到平台的原文原因，不用干等 25 秒。
@@ -183,7 +184,9 @@ class TestRunner {
                   detail: '开始录音回执成功 | 平台=${outcome.platformName}');
             } else {
               emit(i, status: StepStatus.fail,
-                  detail: ack?.failReason ?? _rejectReason(startDevice, '开始录音', outcome.tried));
+                  detail: ack?.failReason ??
+                      outcome.rejectReason ??
+                      _rejectReason(startDevice, '开始录音', outcome.tried));
               failed = true;
             }
             break;
@@ -200,6 +203,7 @@ class TestRunner {
               command: '结束录音',
               visitTenantId: stopDevice.tenantId,
               sn: sn,
+              baselineId: baselineId,
             );
             final rejected = outcome.rejected;
             final ack = await api.waitCommandAck(
@@ -215,7 +219,9 @@ class TestRunner {
                   detail: '结束录音回执成功 | 平台=${outcome.platformName}');
             } else {
               emit(i, status: StepStatus.fail,
-                  detail: ack?.failReason ?? _rejectReason(stopDevice, '结束录音', outcome.tried));
+                  detail: ack?.failReason ??
+                      outcome.rejectReason ??
+                      _rejectReason(stopDevice, '结束录音', outcome.tried));
               failed = true;
             }
             break;

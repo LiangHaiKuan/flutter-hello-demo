@@ -100,6 +100,7 @@ class _CommandPageState extends State<CommandPage> {
         String ackCommand;
         String usedPlatform = '';
         List<String> triedPlatforms = const [];
+        String? rejectReason;
         var rejected = false;
         if (_commandKey == 'heartbeat' || _commandKey == 'custom') {
           final dataType = _commandKey == 'heartbeat' ? '131' : _dataType.text.trim();
@@ -121,10 +122,12 @@ class _CommandPageState extends State<CommandPage> {
             params: spec['params']!,
             visitTenantId: device.tenantId,
             sn: sn,
+            baselineId: baselineId,
           );
           usedPlatform = outcome.platformName;
           triedPlatforms = outcome.tried;
           rejected = outcome.rejected;
+          rejectReason = outcome.rejectReason;
           ackCommand = spec['command']!;
         }
         // 标准指令被平台拒收时，回执是【立即】写入的（实测 0 秒内就有），
@@ -145,6 +148,7 @@ class _CommandPageState extends State<CommandPage> {
           '详情': success
               ? '设备应答成功 | 平台=$usedPlatform'
               : (ack?.failReason ??
+                  rejectReason ??
                   (rejected
                       ? '所有平台都拒收（设备不属于已配置的平台）：'
                           '${triedPlatforms.isEmpty ? '-' : triedPlatforms.join(' / ')}'
