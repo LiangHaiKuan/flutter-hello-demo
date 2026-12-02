@@ -442,8 +442,8 @@ class _ReticlePainter extends CustomPainter {
     canvas.drawLine(const Offset(0, 0), Offset(0, len), corners);
     canvas.drawLine(Offset(w, 0), Offset(w - len, 0), corners);
     canvas.drawLine(Offset(w, 0), Offset(w, len), corners);
-    canvas.drawLine(const Offset(0, h), Offset(len, h), corners);
-    canvas.drawLine(const Offset(0, h), Offset(0, h - len), corners);
+    canvas.drawLine(Offset(0, h), Offset(len, h), corners);
+    canvas.drawLine(Offset(0, h), Offset(0, h - len), corners);
     canvas.drawLine(Offset(w, h), Offset(w - len, h), corners);
     canvas.drawLine(Offset(w, h), Offset(w, h - len), corners);
   }
