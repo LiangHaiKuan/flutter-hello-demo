@@ -180,7 +180,9 @@ class _FloatingLogPanelState extends State<_FloatingLogPanel> {
                         ),
                         IconButton(
                           tooltip: _selectMode ? '退出文本选择模式' : '文本选择模式（可框选复制）',
-                          icon: Icon(_selectMode ? Icons.selection_off : Icons.text_select, size: 18),
+                          // 注意：Icons.text_select / Icons.selection_off 在 Flutter 3.50 不存在，
+                          // 这里用确实存在的 select_all / close。
+                          icon: Icon(_selectMode ? Icons.close : Icons.select_all, size: 18),
                           onPressed: () {
                             if (_selectMode) {
                               setState(() => _selectMode = false);

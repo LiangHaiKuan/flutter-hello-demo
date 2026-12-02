@@ -112,7 +112,7 @@ class TestRunner {
               failed = true;
             } else {
               emit(i, status: StepStatus.pass,
-                  detail: '在线 | deviceId=${device.deviceId} | 租户=${device.tenantId} | ${age}分钟前心跳');
+                  detail: '在线 | deviceId=${device.deviceId} | 租户=${device.tenantId} | $age分钟前心跳');
             }
             break;
           case 1:
