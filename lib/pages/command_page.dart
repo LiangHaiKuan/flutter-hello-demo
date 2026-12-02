@@ -95,6 +95,7 @@ class _CommandPageState extends State<CommandPage> {
       });
       try {
         final device = await widget.api.queryDevice(sn);
+        final baselineId = await widget.api.latestCommandId(sn: sn, visitTenantId: device.tenantId);
         final since = DateTime.now().millisecondsSinceEpoch;
         String ackCommand;
         if (_commandKey == 'heartbeat' || _commandKey == 'custom') {
@@ -121,6 +122,7 @@ class _CommandPageState extends State<CommandPage> {
           sinceMs: since,
           command: ackCommand,
           visitTenantId: device.tenantId,
+          baselineId: baselineId,
         );
         final success = ack?.success == true;
         final row = <String, dynamic>{

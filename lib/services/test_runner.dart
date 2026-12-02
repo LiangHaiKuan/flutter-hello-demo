@@ -109,10 +109,16 @@ class TestRunner {
             break;
           case 1:
             final d = device!;
+            final baselineId = await api.latestCommandId(sn: sn, visitTenantId: d.tenantId);
             final since = DateTime.now().millisecondsSinceEpoch;
             await api.sendCustomCommand(device: d, dataType: '131');
             final ack = await api.waitCommandAck(
-              sn: sn, sinceMs: since, command: '自定义指令', visitTenantId: d.tenantId);
+              sn: sn,
+              sinceMs: since,
+              command: '自定义指令',
+              visitTenantId: d.tenantId,
+              baselineId: baselineId,
+            );
             if (ack == null) {
               emit(i, status: StepStatus.fail, detail: '心跳指令超时未收到回执');
               failed = true;
@@ -135,11 +141,17 @@ class TestRunner {
           case 3:
             final startDevice = device!;
             baselineAudioId = await api.latestRecordingId(sn, startDevice.tenantId);
+            final baselineId = await api.latestCommandId(sn: sn, visitTenantId: startDevice.tenantId);
             final since = DateTime.now().millisecondsSinceEpoch;
             await api.sendStandardCommand(
               deviceId: startDevice.deviceId, command: '开始录音', visitTenantId: startDevice.tenantId);
             final ack = await api.waitCommandAck(
-              sn: sn, sinceMs: since, command: '开始录音', visitTenantId: startDevice.tenantId);
+              sn: sn,
+              sinceMs: since,
+              command: '开始录音',
+              visitTenantId: startDevice.tenantId,
+              baselineId: baselineId,
+            );
             if (ack?.success == true) {
               emit(i, status: StepStatus.pass, detail: '开始录音回执成功');
             } else {
@@ -153,11 +165,17 @@ class TestRunner {
             break;
           case 5:
             final stopDevice = device!;
+            final baselineId = await api.latestCommandId(sn: sn, visitTenantId: stopDevice.tenantId);
             final since = DateTime.now().millisecondsSinceEpoch;
             await api.sendStandardCommand(
               deviceId: stopDevice.deviceId, command: '结束录音', visitTenantId: stopDevice.tenantId);
             final ack = await api.waitCommandAck(
-              sn: sn, sinceMs: since, command: '结束录音', visitTenantId: stopDevice.tenantId);
+              sn: sn,
+              sinceMs: since,
+              command: '结束录音',
+              visitTenantId: stopDevice.tenantId,
+              baselineId: baselineId,
+            );
             if (ack?.success == true) {
               emit(i, status: StepStatus.pass, detail: '结束录音回执成功');
             } else {

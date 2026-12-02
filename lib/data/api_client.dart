@@ -260,14 +260,43 @@ class ApiClient {
     return Map<String, dynamic>.from(json['data'] ?? {});
   }
 
+  /// 取该设备当前最新一条回执的 id，作为"本次下发之后的新回执"的基线。
+  /// 平台的 createTime 只精确到秒，用客户端毫秒时间比较会漏掉刚下发的回执，
+  /// 而 id 是自增的，精确可靠。
+  Future<int> latestCommandId({
+    required String sn,
+    int? visitTenantId,
+  }) async {
+    try {
+      final json = await _request(
+        'GET',
+        '/iot/command/page',
+        query: {'pageNo': 1, 'pageSize': 1, 'sn': sn},
+        visitTenantId: visitTenantId,
+      );
+      final list = (json['data']?['list'] as List?) ?? [];
+      if (list.isEmpty) return 0;
+      return (list.first['id'] as num?)?.toInt() ?? 0;
+    } catch (e) {
+      AppLogger.instance.error('获取回执基线失败（将退回时间过滤）：$e');
+      return 0;
+    }
+  }
+
   Future<CommandAck?> waitCommandAck({
     required String sn,
     required int sinceMs,
     required String command,
     int? visitTenantId,
+    int baselineId = 0,
     Duration timeout = const Duration(seconds: 15),
   }) async {
+    // 平台 createTime 只到秒，客户端毫秒时间在同一秒内必然更大，
+    // 向下取整到秒并留 3 秒容差，作为没有 id 基线时的兜底过滤。
+    final sinceLowerBound = (sinceMs ~/ 1000) * 1000 - 3000;
     final deadline = DateTime.now().add(timeout);
+    var scanned = 0;
+    var matched = 0;
     while (DateTime.now().isBefore(deadline)) {
       final json = await _request(
         'GET',
@@ -278,18 +307,30 @@ class ApiClient {
         visitTenantId: visitTenantId,
       );
       final list = (json['data']?['list'] as List?) ?? [];
+      scanned = list.length;
       for (final item in list) {
         final row = Map<String, dynamic>.from(item as Map);
         // 保险：服务端已按 sn 过滤，这里再做一次本地校验。
         if (row['sn']?.toString() != sn) continue;
-        final createTime = (row['createTime'] as num?)?.toInt() ?? 0;
-        if (createTime < sinceMs) continue;
+        final id = (row['id'] as num?)?.toInt() ?? 0;
+        if (baselineId > 0) {
+          // 只认本次下发之后新增的回执。
+          if (id <= baselineId) continue;
+        } else {
+          final createTime = (row['createTime'] as num?)?.toInt() ?? 0;
+          if (createTime < sinceLowerBound) continue;
+        }
         if (row['command']?.toString() != command) continue;
+        matched++;
         final ack = CommandAck.fromJson(row);
+        // status=0 是刚下发还没应答的中间态，继续等它变成终态。
         if (ack.settled) return ack;
       }
       await Future<void>.delayed(const Duration(seconds: 1));
     }
+    AppLogger.instance.error(
+      '回执超时：$command | 扫描 $scanned 条 | 命令匹配 $matched 条 | 基线id=$baselineId',
+    );
     return null;
   }
 
