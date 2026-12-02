@@ -98,33 +98,37 @@ class _CommandPageState extends State<CommandPage> {
         final baselineId = await widget.api.latestCommandId(sn: sn, visitTenantId: device.tenantId);
         final since = DateTime.now().millisecondsSinceEpoch;
         String ackCommand;
-        Map<String, dynamic> sendResult = const {};
-        // 自定义指令的失败回执要等平台 ACK 超时（15s）才写入，
-        // 只有标准指令的拒收回执是【立即】写入的。所以短超时只用于标准指令。
-        var isCustom = false;
+        String usedPlatform = '';
+        List<String> triedPlatforms = const [];
+        var rejected = false;
         if (_commandKey == 'heartbeat' || _commandKey == 'custom') {
-          isCustom = true;
           final dataType = _commandKey == 'heartbeat' ? '131' : _dataType.text.trim();
           if (dataType.isEmpty) throw Exception('dataType 不能为空');
           Map<String, dynamic> paras = {};
           if (_commandKey == 'custom' && _paras.text.trim().isNotEmpty) {
             paras = Map<String, dynamic>.from(_parseParas(_paras.text));
           }
-          sendResult = await widget.api.sendCustomCommand(device: device, dataType: dataType, paras: paras);
+          final outcome = await widget.api.sendCustomCommand(
+            device: device, dataType: dataType, paras: paras);
+          usedPlatform = outcome.platformName;
+          triedPlatforms = outcome.tried;
           ackCommand = '自定义指令';
         } else {
           final spec = _standardSpec(_commandKey);
-          sendResult = await widget.api.sendStandardCommand(
+          final outcome = await widget.api.sendStandardCommand(
             deviceId: device.deviceId,
             command: spec['command']!,
             params: spec['params']!,
             visitTenantId: device.tenantId,
+            sn: sn,
           );
+          usedPlatform = outcome.platformName;
+          triedPlatforms = outcome.tried;
+          rejected = outcome.rejected;
           ackCommand = spec['command']!;
         }
         // 标准指令被平台拒收时，回执是【立即】写入的（实测 0 秒内就有），
         // 用短超时去取回执就能拿到平台原文原因，不必干等 25 秒。
-        final rejected = !isCustom && ApiClient.isDispatchRejected(sendResult);
         final ack = await widget.api.waitCommandAck(
           sn: sn,
           sinceMs: since,
@@ -139,16 +143,18 @@ class _CommandPageState extends State<CommandPage> {
           '指令': commandLabels[_commandKey],
           '结果': success ? '成功' : '失败',
           '详情': success
-              ? '设备应答成功'
+              ? '设备应答成功 | 平台=$usedPlatform'
               : (ack?.failReason ??
                   (rejected
-                      ? '平台拒收：设备未连接当前环境的 MQTT 服务或已离线'
-                          '（心跳正常 deviceId=${device.deviceId}，租户=${device.tenantId}）'
+                      ? '所有平台都拒收（设备不属于已配置的平台）：'
+                          '${triedPlatforms.isEmpty ? '-' : triedPlatforms.join(' / ')}'
+                          '。请到「更多 → 平台管理」添加该设备的平台'
                       : '等待回执超时')),
           '时间': DateTime.now().toIso8601String(),
           'deviceId': device.deviceId,
           'deviceNo': device.deviceNo,
           'tenantId': device.tenantId,
+          '平台': usedPlatform,
           'dataType': device.rawPayload['dataType']?.toString() ?? '',
           '4g_rssi': device.rssi,
           'deviceVer': device.firmware,

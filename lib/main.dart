@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'core/logger.dart';
+import 'core/platform_config.dart';
 import 'data/api_client.dart';
 import 'data/record_store.dart';
 import 'pages/c3_test_page.dart';
@@ -13,6 +14,8 @@ Future<void> main() async {
   ScanInput.config.load();
   ScanInput.codeLists.load();
   await RecordStore.instance.load();
+  // 平台列表必须在构造 ApiClient 之前加载：ApiClient 会按它建立各个平台会话。
+  await PlatformStore.instance.load();
   runApp(const C3App());
 }
 
@@ -41,7 +44,7 @@ class HomeShell extends StatefulWidget {
 }
 
 class _HomeShellState extends State<HomeShell> {
-  final ApiClient _api = ApiClient();
+  late ApiClient _api = ApiClient();
   int _index = 0;
   bool _loading = true;
   String? _error;
@@ -72,6 +75,14 @@ class _HomeShellState extends State<HomeShell> {
     }
   }
 
+  /// 平台配置被修改后调用：重建 ApiClient（会话/令牌全部重建）并重新登录。
+  Future<void> _reloadPlatforms() async {
+    _api.close();
+    _api = ApiClient();
+    await _login();
+    if (mounted) setState(() {});
+  }
+
   @override
   void dispose() {
     _api.close();
@@ -88,15 +99,32 @@ class _HomeShellState extends State<HomeShell> {
     if (_error != null) {
       return Scaffold(
         body: Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.cloud_off, size: 56, color: Colors.red),
-              const SizedBox(height: 12),
-              Text(_error!, textAlign: TextAlign.center),
-              const SizedBox(height: 12),
-              FilledButton(onPressed: _login, child: const Text('重试登录')),
-            ],
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.cloud_off, size: 56, color: Colors.red),
+                const SizedBox(height: 12),
+                const Text('平台登录失败', style: TextStyle(fontWeight: FontWeight.w500)),
+                const SizedBox(height: 8),
+                Text(_error!, textAlign: TextAlign.center),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    FilledButton(onPressed: _login, child: const Text('重试登录')),
+                    OutlinedButton(
+                      onPressed: () => setState(() {
+                        _error = null;
+                        _loading = false;
+                      }),
+                      child: const Text('先去平台管理'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
       );
@@ -105,11 +133,18 @@ class _HomeShellState extends State<HomeShell> {
     final pages = [
       C3TestPage(api: _api),
       CommandPage(api: _api),
-      const MorePage(),
+      MorePage(api: _api, onPlatformsChanged: _reloadPlatforms),
     ];
     return Scaffold(
       appBar: AppBar(
-        title: const Text('C3-4G量产工具'),
+        title: const Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('C3-4G量产工具', style: TextStyle(fontSize: 18)),
+            Text('多平台自动切换', style: TextStyle(fontSize: 11, fontWeight: FontWeight.normal)),
+          ],
+        ),
         backgroundColor: Theme.of(context).colorScheme.inversePrimary,
       ),
       body: SafeArea(child: IndexedStack(index: _index, children: pages)),

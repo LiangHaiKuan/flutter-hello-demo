@@ -3,9 +3,11 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/config.dart';
 import '../core/logger.dart';
+import '../core/platform_config.dart';
 import 'models.dart';
 
 class ApiException implements Exception {
@@ -18,71 +20,213 @@ class ApiException implements Exception {
   String toString() => message;
 }
 
+/// 一次指令下发的完整结果。
+///
+/// 多平台环境下，"下发成功"不等于"设备应答成功"：平台会在下发阶段直接拒收
+/// 不在此环境的设备（`failed=1`），而这类拒收是零副作用的（设备压根没收到），
+/// 所以可以安全地换另一个平台重发。
+class DispatchOutcome {
+  const DispatchOutcome({
+    required this.data,
+    required this.platformIndex,
+    required this.platformName,
+    required this.rejected,
+    required this.tried,
+    this.platformId = '',
+  });
+
+  /// 平台返回的原始 data（含 success/failed 计数）。
+  final Map<String, dynamic> data;
+
+  /// 最终使用的平台索引。
+  final int platformIndex;
+  final String platformName;
+  final String platformId;
+
+  /// true 表示所有平台都拒收（设备不在任何已配置的环境里）。
+  final bool rejected;
+
+  /// 依次尝试过的平台显示名，用于日志与报错。
+  final List<String> tried;
+
+  Map<String, dynamic> get raw => data;
+}
+
+/// 单平台会话：独立保存 token / 过期时间 / 登录去重，平台之间互不影响。
+class _Session {
+  _Session(this.cfg);
+
+  final PlatformConfig cfg;
+  final http.Client http = http.Client();
+
+  String? token;
+  DateTime? expiry;
+  Future<void>? loginFuture;
+
+  bool get usable => cfg.enabled && cfg.baseUrl.trim().isNotEmpty;
+
+  String get root {
+    final b = cfg.baseUrl.trim();
+    return b.endsWith('/') ? b.substring(0, b.length - 1) : b;
+  }
+}
+
 class ApiClient {
-  ApiClient({
-    String? baseUrl,
-    String? username,
-    String? password,
-    String? tenantId,
-  })  : baseUrl = baseUrl ?? AppConfig.defaultBaseUrl,
-        username = username ?? AppConfig.defaultUsername,
-        password = password ?? AppConfig.defaultPassword,
-        tenantId = tenantId ?? AppConfig.defaultTenantId;
+  ApiClient({List<PlatformConfig>? platforms})
+      : _sessions = _buildSessions(platforms);
 
-  final String baseUrl;
-  final String username;
-  final String password;
-  final String tenantId;
+  static List<_Session> _buildSessions(List<PlatformConfig>? platforms) {
+    var list = platforms ?? PlatformStore.instance.platforms;
+    if (list.isEmpty) list = PlatformStore.defaults();
+    final usable = list.where((p) => p.enabled && p.baseUrl.trim().isNotEmpty).toList();
+    return (usable.isEmpty ? PlatformStore.defaults() : usable)
+        .map((p) => _Session(p))
+        .toList();
+  }
 
-  String? _accessToken;
-  DateTime? _tokenExpiry;
-  Future<void>? _loginFuture;
-  final http.Client _http = http.Client();
+  final List<_Session> _sessions;
 
-  String get _root => baseUrl.endsWith('/') ? baseUrl.substring(0, baseUrl.length - 1) : baseUrl;
+  /// 主平台索引：查询类请求优先走这里。平台之间共用数据库，
+  /// 所以心跳、录音、回执等读取用哪套入口结果相同。
+  int _primaryIndex = 0;
 
-  Future<void> login() async {
+  /// SM 码 -> 平台 id。由标准指令的下发结果自动学习，
+  /// 记住后同一批下发不必再逐个平台试。
+  static const _snMapKey = 'c3_sn_platform_map_v1';
+  final Map<String, String> _snPlatform = {};
+  bool _snMapLoaded = false;
+
+  List<PlatformConfig> get platforms => _sessions.map((s) => s.cfg).toList();
+
+  int get platformCount => _sessions.length;
+
+  String platformNameAt(int index) => _sessions[index].cfg.displayName;
+
+  int _indexOfId(String id) {
+    for (var i = 0; i < _sessions.length; i++) {
+      if (_sessions[i].cfg.id == id) return i;
+    }
+    return -1;
+  }
+
+  Future<void> _loadSnMap() async {
+    if (_snMapLoaded) return;
+    _snMapLoaded = true;
     try {
-      final response = await _http.post(
-        Uri.parse('$_root/system/auth/login'),
-        headers: {'tenant-id': tenantId, 'Content-Type': 'application/json'},
-        body: jsonEncode({'username': username, 'password': password}),
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_snMapKey);
+      if (raw == null || raw.isEmpty) return;
+      final value = jsonDecode(raw);
+      if (value is Map) {
+        value.forEach((k, v) => _snPlatform['$k'] = '$v');
+      }
+      AppLogger.instance.info('已加载 ${_snPlatform.length} 条 SM→平台 记忆');
+    } catch (e) {
+      AppLogger.instance.error('读取 SM→平台 记忆失败：$e');
+    }
+  }
+
+  Future<void> _rememberPlatform(String sn, String platformId) async {
+    await _loadSnMap();
+    if (_snPlatform[sn] == platformId) return;
+    _snPlatform[sn] = platformId;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_snMapKey, jsonEncode(_snPlatform));
+    } catch (_) {}
+  }
+
+  /// 已知该 SM 码属于哪个平台时返回平台显示名，否则 null。
+  String? rememberedPlatformName(String sn) {
+    final id = _snPlatform[sn];
+    if (id == null) return null;
+    final idx = _indexOfId(id);
+    return idx >= 0 ? _sessions[idx].cfg.displayName : null;
+  }
+
+  // ---------------------------------------------------------------- 登录
+
+  Future<void> _loginOn(int index) async {
+    final s = _sessions[index];
+    try {
+      final response = await s.http.post(
+        Uri.parse('${s.root}/system/auth/login'),
+        headers: {'tenant-id': s.cfg.tenantId, 'Content-Type': 'application/json'},
+        body: jsonEncode({'username': s.cfg.username, 'password': s.cfg.password}),
       ).timeout(const Duration(seconds: 20));
       final json = _decode(response);
       if (json['code'] != 0 || json['data'] is! Map) {
-        final msg = json['msg']?.toString() ?? '未知错误';
-        throw ApiException('平台登录失败：$msg');
+        throw ApiException('平台登录失败：${json['msg'] ?? '未知错误'}');
       }
       final data = json['data'] as Map;
-      _accessToken = data['accessToken']?.toString();
+      s.token = data['accessToken']?.toString();
       final expires = (data['expiresTime'] as num?)?.toInt() ?? 0;
       // 平台 token 有效期约 30 分钟；提前 1 分钟刷新，避免边界过期。
-      _tokenExpiry = expires > 0
+      s.expiry = expires > 0
           ? DateTime.fromMillisecondsSinceEpoch(expires)
           : DateTime.now().add(const Duration(minutes: 30));
-      AppLogger.instance.info('平台登录成功');
+      AppLogger.instance.info('平台登录成功：${s.cfg.displayName}');
     } on TimeoutException {
-      throw const ApiException('平台登录超时，请检查手机网络');
+      throw ApiException('${s.cfg.displayName} 登录超时，请检查手机网络');
     } on SocketException {
-      throw const ApiException('平台登录失败：网络连接失败，请检查手机网络');
+      throw ApiException('${s.cfg.displayName} 登录失败：网络连接失败');
     }
   }
 
-  Future<void> _ensureLogin() async {
-    if (_accessToken == null ||
-        _tokenExpiry == null ||
-        DateTime.now().isAfter(_tokenExpiry!.subtract(const Duration(minutes: 1)))) {
-      // 并发请求共用同一个登录 Future，避免同时打多次登录互相覆盖 token。
-      final future = _loginFuture ??= login();
+  Future<void> _ensureLoginOn(int index) async {
+    final s = _sessions[index];
+    final needLogin = s.token == null ||
+        s.expiry == null ||
+        DateTime.now().isAfter(s.expiry!.subtract(const Duration(minutes: 1)));
+    if (!needLogin) return;
+    // 并发请求共用同一个登录 Future，避免同时打多次登录互相覆盖 token。
+    final future = s.loginFuture ??= _loginOn(index);
+    try {
+      await future;
+    } finally {
+      s.loginFuture = null;
+    }
+  }
+
+  /// 登录所有平台，只要有一个成功就算成功（其余平台失败只在日志里提示）。
+  Future<void> login() async {
+    final errors = <String>[];
+    var okCount = 0;
+    for (var i = 0; i < _sessions.length; i++) {
       try {
-        await future;
-      } finally {
-        _loginFuture = null;
+        await _ensureLoginOn(i);
+        okCount++;
+      } catch (e) {
+        errors.add('${_sessions[i].cfg.displayName}: $e');
       }
     }
+    if (okCount == 0) {
+      throw ApiException(
+        _sessions.length == 1
+            ? '${errors.first}'
+            : '所有平台都登录失败：\n${errors.join('\n')}',
+      );
+    }
+    await _loadSnMap();
+    if (errors.isNotEmpty) {
+      AppLogger.instance.error('部分平台不可用：${errors.join(' / ')}');
+    }
+    AppLogger.instance.info('平台就绪：$okCount/${_sessions.length}');
   }
 
-  Future<Map<String, dynamic>> _request(
+  /// 重新登录（平台管理页改配置后调用）。
+  Future<void> reloginAll() async {
+    for (final s in _sessions) {
+      s.token = null;
+      s.expiry = null;
+    }
+    await login();
+  }
+
+  // ---------------------------------------------------------------- 底层请求
+
+  Future<Map<String, dynamic>> _requestOn(
+    int index,
     String method,
     String path, {
     Map<String, dynamic>? query,
@@ -90,15 +234,16 @@ class ApiClient {
     int? visitTenantId,
     bool retryAuth = true,
   }) async {
-    await _ensureLogin();
+    final s = _sessions[index];
+    await _ensureLoginOn(index);
     // Dart 的 Uri.queryParameters 只接受 String/Iterable<String>，
     // 传 int（如 pageNo: 1）会抛 type 'int' is not a subtype of type 'Iterable<dynamic>'。
     // 这里统一把值转成字符串，调用方可以放心传数字。
     final safeQuery = query?.map((key, value) => MapEntry(key, value?.toString()));
-    final uri = Uri.parse('$_root$path').replace(queryParameters: safeQuery);
+    final uri = Uri.parse('${s.root}$path').replace(queryParameters: safeQuery);
     final headers = <String, String>{
-      'tenant-id': tenantId,
-      'Authorization': 'Bearer $_accessToken',
+      'tenant-id': s.cfg.tenantId,
+      'Authorization': 'Bearer ${s.token}',
       'Content-Type': 'application/json',
     };
     if (visitTenantId != null) headers['visit-tenant-id'] = '$visitTenantId';
@@ -108,13 +253,14 @@ class ApiClient {
     if (body != null) request.body = jsonEncode(body);
 
     try {
-      final streamed = await _http.send(request).timeout(const Duration(seconds: 20));
+      final streamed = await s.http.send(request).timeout(const Duration(seconds: 20));
       final response = await http.Response.fromStream(streamed);
       final json = _decode(response);
       if ((response.statusCode == 401 || json['code'] == 401) && retryAuth) {
-        _accessToken = null;
-        await login();
-        return await _request(
+        s.token = null;
+        await _loginOn(index);
+        return await _requestOn(
+          index,
           method,
           path,
           query: query,
@@ -137,6 +283,44 @@ class ApiClient {
     }
   }
 
+  /// 幂等读请求：主平台优先，失败自动换下一个平台。
+  /// 各平台共用同一个数据库，所以查询类接口用哪套入口结果一致。
+  Future<Map<String, dynamic>> _requestAny(
+    String method,
+    String path, {
+    Map<String, dynamic>? query,
+    Map<String, dynamic>? body,
+    int? visitTenantId,
+  }) async {
+    final order = <int>[
+      _primaryIndex,
+      for (var i = 0; i < _sessions.length; i++)
+        if (i != _primaryIndex) i,
+    ];
+    Object? lastError;
+    for (final i in order) {
+      if (!_sessions[i].usable) continue;
+      try {
+        final json = await _requestOn(
+          i,
+          method,
+          path,
+          query: query,
+          body: body,
+          visitTenantId: visitTenantId,
+        );
+        _primaryIndex = i;
+        return json;
+      } catch (e) {
+        lastError = e;
+        AppLogger.instance.error('平台 ${_sessions[i].cfg.displayName} 请求失败：$e');
+      }
+    }
+    throw lastError is ApiException
+        ? lastError
+        : ApiException('所有平台都不可用：$lastError');
+  }
+
   Map<String, dynamic> _decode(http.Response response) {
     try {
       final value = jsonDecode(response.body);
@@ -147,8 +331,10 @@ class ApiClient {
     }
   }
 
+  // ---------------------------------------------------------------- 查询
+
   Future<DeviceInfo> queryDevice(String sn) async {
-    final json = await _request(
+    final json = await _requestAny(
       'GET',
       '/iot/heartbeat-log/page',
       query: {'pageNo': 1, 'pageSize': 20, 'sn': sn},
@@ -192,7 +378,7 @@ class ApiClient {
     required int tenantId,
     int pageSize = 30,
   }) async {
-    final json = await _request(
+    final json = await _requestAny(
       'GET',
       '/iot/recording/slice-page',
       query: {'pageNo': 1, 'pageSize': pageSize, 'sn': sn, 'fileName': ''},
@@ -209,81 +395,191 @@ class ApiClient {
     return list.isEmpty ? 0 : list.first.id;
   }
 
-  Future<Map<String, dynamic>> sendStandardCommand({
-    required int deviceId,
-    required String command,
-    String params = '',
-    int? visitTenantId,
-  }) async {
-    AppLogger.instance.command('$command | deviceId=$deviceId | params=$params');
-    final json = await _request(
-      'POST',
-      '/iot/my-device/send-command',
-      body: {
-        'deviceIds': [deviceId],
-        'command': command,
-        'params': params,
-      },
-      visitTenantId: visitTenantId,
-    );
-    return Map<String, dynamic>.from(json['data'] ?? {});
+  // ---------------------------------------------------------------- 下发
+
+  /// 下发顺序：记忆过的平台 -> 主平台 -> 其余平台。
+  List<int> _dispatchOrder(String? sn) {
+    final order = <int>[];
+    if (sn != null && sn.isNotEmpty) {
+      final remembered = _snPlatform[sn];
+      if (remembered != null) {
+        final idx = _indexOfId(remembered);
+        if (idx >= 0) order.add(idx);
+      }
+    }
+    if (!order.contains(_primaryIndex)) order.add(_primaryIndex);
+    for (var i = 0; i < _sessions.length; i++) {
+      if (!order.contains(i) && _sessions[i].usable) order.add(i);
+    }
+    if (order.isEmpty) order.add(0);
+    return order;
   }
 
-  /// 平台下发阶段就拒收（failed>0 且 success==0）时返回 true。
-  /// 这说明指令根本没送出去——通常是设备 MQTT 没连当前环境或设备离线。
-  /// 此时不要立刻报错，因为平台会在回执表里写入非常精确的原因
-  /// （如"设备未连接当前环境的 MQTT 服务"），先把它取出来更有价值。
+  /// 1 个平台的在线设备数为 0 时平台会返回 failed=1 —— 这只是"没送出去"，
+  /// 不代表设备坏了，换另一个平台重发即可（拒收是零副作用的）。
   static bool isDispatchRejected(Map<String, dynamic> data) {
     final failed = (data['failed'] as num?)?.toInt() ?? 0;
     final success = (data['success'] as num?)?.toInt() ?? 0;
     return failed > 0 && success == 0;
   }
 
-  Future<Map<String, dynamic>> sendCustomCommand({
+  /// 下发标准指令，自动在所有已配置平台间切换。
+  ///
+  /// 为什么可以放心重发：平台对"设备不在本环境"的处理是**下发阶段直接拒收**，
+  /// 消息根本没进 MQTT，设备收不到任何东西。所以依次尝试不会造成重复执行。
+  Future<DispatchOutcome> sendStandardCommand({
+    required int deviceId,
+    required String command,
+    String params = '',
+    int? visitTenantId,
+    String? sn,
+  }) async {
+    final order = _dispatchOrder(sn);
+    final tried = <String>[];
+    var lastData = <String, dynamic>{};
+    var lastIndex = order.first;
+    for (final idx in order) {
+      final s = _sessions[idx];
+      if (!s.usable) continue;
+      tried.add(s.cfg.displayName);
+      lastIndex = idx;
+      try {
+        final json = await _requestOn(
+          idx,
+          'POST',
+          '/iot/my-device/send-command',
+          body: {'deviceIds': [deviceId], 'command': command, 'params': params},
+          visitTenantId: visitTenantId,
+        );
+        final data = Map<String, dynamic>.from(json['data'] ?? {});
+        lastData = data;
+        if (!isDispatchRejected(data)) {
+          AppLogger.instance.command(
+            '$command | deviceId=$deviceId | 平台=${s.cfg.displayName} | '
+            'success=${data['success']}',
+          );
+          if (sn != null && sn.isNotEmpty) {
+            await _rememberPlatform(sn, s.cfg.id);
+          }
+          _primaryIndex = idx;
+          return DispatchOutcome(
+            data: data,
+            platformIndex: idx,
+            platformName: s.cfg.displayName,
+            platformId: s.cfg.id,
+            rejected: false,
+            tried: tried,
+          );
+        }
+        AppLogger.instance.command(
+          '平台 ${s.cfg.displayName} 拒收 $command（设备不在此环境），换下一个平台',
+        );
+      } catch (e) {
+        AppLogger.instance.error('平台 ${s.cfg.displayName} 下发异常：$e');
+      }
+    }
+    AppLogger.instance.error(
+      '所有平台都拒收 $command | deviceId=$deviceId | 已试 ${tried.join(' / ')}',
+    );
+    return DispatchOutcome(
+      data: lastData,
+      platformIndex: lastIndex,
+      platformName: _sessions[lastIndex].cfg.displayName,
+      platformId: _sessions[lastIndex].cfg.id,
+      rejected: true,
+      tried: tried,
+    );
+  }
+
+  /// 下发自定义指令（如自研 4G 协议的心跳 dataType=131）。
+  ///
+  /// 注意：这个接口的下发返回值**不能用来判断设备是否在环境里**
+  /// （实测不在环境的设备也返回 success=1，它是异步投递）。
+  /// 因此：
+  ///  - 已知该 SM 码属于哪个平台时，只发给那一个平台，避免设备收到重复消息；
+  ///  - 未知时发给所有平台（心跳类指令本身无害，设备只会收到实际连通的那一条），
+  ///    等标准指令跑一次后就会自动记住平台。
+  Future<DispatchOutcome> sendCustomCommand({
     required DeviceInfo device,
     required String dataType,
     Map<String, dynamic> paras = const {},
     String protocol = AppConfig.defaultProtocol,
   }) async {
-    final now = DateTime.now().millisecondsSinceEpoch.toString();
-    final String topic;
-    final Map<String, dynamic> payload;
-    if (protocol == 'self4g') {
-      final target = device.deviceNo.isNotEmpty ? device.deviceNo : device.sn;
-      topic = '\$sys/devices/10001/$target/commands/request_id=$now';
-      payload = {
-        'messageID': now,
-        'messageId': now,
-        'deviceID': target,
-        'deviceSN': device.sn,
-        'deviceType': '4G',
-        'dataType': dataType,
-        'code': 1,
-        'paras': paras,
-      };
-    } else {
-      topic = 'devices/XiaoLiu/4g/${device.deviceNo}/topic/cmd';
-      payload = {
-        'cmd': dataType,
-        'timestamp': DateTime.now().millisecondsSinceEpoch ~/ 1000,
-      };
+    final targets = <int>[];
+    final remembered = _snPlatform[device.sn];
+    if (remembered != null) {
+      final idx = _indexOfId(remembered);
+      if (idx >= 0 && _sessions[idx].usable) targets.add(idx);
     }
-    AppLogger.instance.command(
-      '自定义指令 dataType=$dataType | protocol=$protocol | ${device.sn}',
+    if (targets.isEmpty) {
+      for (var i = 0; i < _sessions.length; i++) {
+        if (_sessions[i].usable) targets.add(i);
+      }
+    }
+    if (targets.isEmpty) targets.add(0);
+
+    final tried = <String>[];
+    var lastData = <String, dynamic>{};
+    var lastIndex = targets.first;
+    for (final idx in targets) {
+      final s = _sessions[idx];
+      tried.add(s.cfg.displayName);
+      lastIndex = idx;
+      final now = DateTime.now().millisecondsSinceEpoch.toString();
+      final String topic;
+      final Map<String, dynamic> payload;
+      if (protocol == 'self4g') {
+        final target = device.deviceNo.isNotEmpty ? device.deviceNo : device.sn;
+        topic = '\$sys/devices/10001/$target/commands/request_id=$now';
+        payload = {
+          'messageID': now,
+          'messageId': now,
+          'deviceID': target,
+          'deviceSN': device.sn,
+          'deviceType': '4G',
+          'dataType': dataType,
+          'code': 1,
+          'paras': paras,
+        };
+      } else {
+        topic = 'devices/XiaoLiu/4g/${device.deviceNo}/topic/cmd';
+        payload = {
+          'cmd': dataType,
+          'timestamp': DateTime.now().millisecondsSinceEpoch ~/ 1000,
+        };
+      }
+      try {
+        final json = await _requestOn(
+          idx,
+          'POST',
+          '/iot/my-device/send-custom-command',
+          body: {
+            'deviceId': device.deviceId,
+            'topic': topic,
+            'payload': jsonEncode(payload),
+          },
+          // 自定义指令接口会校验设备归属，必须带设备所在租户，否则报"设备不属于当前租户"。
+          visitTenantId: device.tenantId,
+        );
+        lastData = Map<String, dynamic>.from(json['data'] ?? {});
+        AppLogger.instance.command(
+          '自定义指令 dataType=$dataType | ${device.sn} | 平台=${s.cfg.displayName}',
+        );
+      } catch (e) {
+        AppLogger.instance.error('平台 ${s.cfg.displayName} 自定义指令失败：$e');
+      }
+    }
+    return DispatchOutcome(
+      data: lastData,
+      platformIndex: lastIndex,
+      platformName: _sessions[lastIndex].cfg.displayName,
+      platformId: _sessions[lastIndex].cfg.id,
+      rejected: false,
+      tried: tried,
     );
-    final json = await _request(
-      'POST',
-      '/iot/my-device/send-custom-command',
-      body: {
-        'deviceId': device.deviceId,
-        'topic': topic,
-        'payload': jsonEncode(payload),
-      },
-      // 自定义指令接口会校验设备归属，必须带设备所在租户，否则报"设备不属于当前租户"。
-      visitTenantId: device.tenantId,
-    );
-    return Map<String, dynamic>.from(json['data'] ?? {});
   }
+
+  // ---------------------------------------------------------------- 回执
 
   /// 取该设备当前最新一条回执的 id，作为"本次下发之后的新回执"的基线。
   /// 平台的 createTime 只精确到秒，用客户端毫秒时间比较会漏掉刚下发的回执，
@@ -293,7 +589,7 @@ class ApiClient {
     int? visitTenantId,
   }) async {
     try {
-      final json = await _request(
+      final json = await _requestAny(
         'GET',
         '/iot/command/page',
         query: {'pageNo': 1, 'pageSize': 1, 'sn': sn},
@@ -323,7 +619,7 @@ class ApiClient {
     var scanned = 0;
     var matched = 0;
     while (DateTime.now().isBefore(deadline)) {
-      final json = await _request(
+      final json = await _requestAny(
         'GET',
         '/iot/command/page',
         // 必须带 sn 让服务端过滤：全平台有 8 万+条指令，只拉前 100 条再本地过滤
@@ -353,9 +649,9 @@ class ApiClient {
       }
       await Future<void>.delayed(const Duration(seconds: 1));
     }
-    // 超时后做最后一次全量扫描：不带 sn 过滤也没关系，只取该设备本轮新回执里
-    // 最新的一条，把平台给出的准确原因（设备未连接当前环境 MQTT / 设备不在线等）
-    // 挖出来返回，避免用户只看到一句无用的"等待回执超时"。
+    // 超时后做最后一次扫描：把平台给出的准确原因
+    // （设备未连接当前环境 MQTT / 设备不在线等）挖出来返回，
+    // 避免用户只看到一句无用的"等待回执超时"。
     final last = await _latestAckForDevice(
       sn: sn,
       command: command,
@@ -377,8 +673,6 @@ class ApiClient {
   }
 
   /// 取该设备在本次下发之后、且命令匹配的最新一条【已终结】回执。
-  /// 用于超时兜底：平台的失败结论（如"MQTT 未连接当前环境"）往往比 App 的超时
-  /// 晚几秒才写入，这条记录里就藏着真正的原因。
   /// 只返回已终结（success/failed）的记录，避免把 status=0 的中间态
   /// 当成结论抛给用户，那样只会显示一条错误的失败原因。
   Future<CommandAck?> _latestAckForDevice({
@@ -389,7 +683,7 @@ class ApiClient {
     required int sinceLowerBound,
   }) async {
     try {
-      final json = await _request(
+      final json = await _requestAny(
         'GET',
         '/iot/command/page',
         query: {'pageNo': 1, 'pageSize': 100, 'sn': sn},
@@ -424,15 +718,16 @@ class ApiClient {
     required int tenantId,
     required File output,
   }) async {
-    await _ensureLogin();
-    final uri = Uri.parse('$_root/iot/audio/download').replace(
+    final s = _sessions[_primaryIndex];
+    await _ensureLoginOn(_primaryIndex);
+    final uri = Uri.parse('${s.root}/iot/audio/download').replace(
       queryParameters: {'refType': 'SLICE', 'id': '$audioId'},
     );
     final request = http.Request('GET', uri);
     request.headers['tenant-id'] = '$tenantId';
     request.headers['visit-tenant-id'] = '$tenantId';
-    request.headers['Authorization'] = 'Bearer $_accessToken';
-    final response = await _http.send(request).timeout(const Duration(seconds: 30));
+    request.headers['Authorization'] = 'Bearer ${s.token}';
+    final response = await s.http.send(request).timeout(const Duration(seconds: 30));
     if (response.statusCode >= 400) {
       throw ApiException('音频下载失败：HTTP ${response.statusCode}');
     }
@@ -443,5 +738,30 @@ class ApiClient {
     return output;
   }
 
-  void close() => _http.close();
+  /// 测试某个平台是否能登录（平台管理页"测试连接"用）。
+  Future<String> testPlatform(PlatformConfig cfg) async {
+    final temp = _Session(cfg);
+    try {
+      final response = await temp.http.post(
+        Uri.parse('${temp.root}/system/auth/login'),
+        headers: {'tenant-id': cfg.tenantId, 'Content-Type': 'application/json'},
+        body: jsonEncode({'username': cfg.username, 'password': cfg.password}),
+      ).timeout(const Duration(seconds: 15));
+      final json = jsonDecode(response.body);
+      if (json is Map && json['code'] == 0) {
+        return '连接正常';
+      }
+      return '登录失败：${json is Map ? json['msg'] : '未知返回'}';
+    } catch (e) {
+      return '连接失败：$e';
+    } finally {
+      temp.http.close();
+    }
+  }
+
+  void close() {
+    for (final s in _sessions) {
+      s.http.close();
+    }
+  }
 }
