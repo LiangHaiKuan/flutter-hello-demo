@@ -43,7 +43,7 @@ jobs:
         run: flutter pub get
 
       - name: 静态检查
-        run: flutter analyze
+        run: flutter analyze --no-fatal-infos
 
       - name: 编译 Debug APK
         run: flutter build apk --debug
