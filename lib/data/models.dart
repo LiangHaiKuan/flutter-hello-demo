@@ -16,6 +16,21 @@ class DeviceInfo {
   });
 
   bool get online => heartbeat['onlineStatus'] == 1;
+
+  /// 最新一条心跳的毫秒时间戳（服务器时间）。
+  int get heartbeatAtMs => (heartbeat['createTime'] as num?)?.toInt() ?? 0;
+
+  /// 心跳距今多少分钟。设备每隔一段时间上报一次，
+  /// 超时未上报说明设备已经掉线（比 onlineStatus 字段可靠得多——
+  /// 实测过 67 分钟前的心跳 onlineStatus 依然是 1）。
+  int get heartbeatAgeMinutes {
+    final ts = heartbeatAtMs;
+    if (ts <= 0) return -1;
+    final diff = DateTime.now().millisecondsSinceEpoch - ts;
+    // 服务器与手机可能有秒级偏差，这里容忍负数。
+    return diff <= 0 ? 0 : (diff ~/ 60000);
+  }
+
   int get rssi => (rawPayload['4g_rssi'] as num?)?.toInt() ?? 0;
   String get firmware => rawPayload['deviceVer']?.toString() ?? '';
 }

@@ -34,6 +34,7 @@ class _FloatingLogPanelState extends State<_FloatingLogPanel> {
   Offset _position = const Offset(24, 80);
   Size _size = const Size(520, 300);
   bool _minimized = false;
+  bool _selectMode = false;
   final ScrollController _scroll = ScrollController();
 
   @override
@@ -45,6 +46,8 @@ class _FloatingLogPanelState extends State<_FloatingLogPanel> {
   void _onLog() {
     if (!mounted) return;
     setState(() {});
+    // 文本选择模式下不自动跳到底，否则会打断用户正在进行的框选操作。
+    if (_selectMode) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_scroll.hasClients) {
         _scroll.jumpTo(_scroll.position.maxScrollExtent);
@@ -109,6 +112,30 @@ class _FloatingLogPanelState extends State<_FloatingLogPanel> {
     );
   }
 
+  /// 复制当前全部日志，并附带一行说明方便对方识别来源。
+  void _copyAll() {
+    final text = AppLogger.instance.exportText();
+    Clipboard.setData(ClipboardData(text: text));
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(
+        content: Text('已复制全部日志（${AppLogger.instance.lines.length} 行）'),
+        duration: const Duration(milliseconds: 900),
+      ),
+    );
+  }
+
+  /// 打开系统级文本选择（选中后可复制任意片段）。
+  /// 用 Overlay 里的独立 SelectionArea 实现，避免和长按定位手势冲突。
+  void _enableTextSelection() {
+    setState(() => _selectMode = true);
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      const SnackBar(
+        content: Text('已进入文本选择模式：长按选中文字，可自由框选后复制'),
+        duration: Duration(milliseconds: 1200),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final screen = MediaQuery.of(context).size;
@@ -143,19 +170,29 @@ class _FloatingLogPanelState extends State<_FloatingLogPanel> {
                       children: [
                         const Icon(Icons.terminal, size: 18),
                         const SizedBox(width: 6),
-                        const Expanded(child: Text('调试日志（拖动标题移动 / 四边缩放）')),
+                        Expanded(
+                          child: Text(
+                            _selectMode
+                                ? '调试日志（文本选择模式：长按框选复制）'
+                                : '调试日志（拖动标题移动 / 四边缩放）',
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: _selectMode ? '退出文本选择模式' : '文本选择模式（可框选复制）',
+                          icon: Icon(_selectMode ? Icons.selection_off : Icons.text_select, size: 18),
+                          onPressed: () {
+                            if (_selectMode) {
+                              setState(() => _selectMode = false);
+                            } else {
+                              _enableTextSelection();
+                            }
+                          },
+                        ),
                         IconButton(
                           tooltip: '复制全部日志',
                           icon: const Icon(Icons.copy_all, size: 18),
-                          onPressed: () {
-                            Clipboard.setData(ClipboardData(text: AppLogger.instance.exportText()));
-                            ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-                              const SnackBar(
-                                content: Text('已复制全部日志'),
-                                duration: Duration(milliseconds: 800),
-                              ),
-                            );
-                          },
+                          onPressed: _copyAll,
                         ),
                         IconButton(
                           tooltip: '清空',
@@ -187,25 +224,45 @@ class _FloatingLogPanelState extends State<_FloatingLogPanel> {
                 ),
                 if (!_minimized)
                   Expanded(
-                    child: ListView.builder(
-                      controller: _scroll,
-                      padding: const EdgeInsets.all(8),
-                      itemCount: AppLogger.instance.lines.length,
-                      itemBuilder: (context, index) {
-                        final line = AppLogger.instance.lines[index];
-                        return GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onLongPress: () => _copyLine(line),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 2),
-                            child: Text(
-                              line,
-                              style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
+                    // 文本选择模式：整块日志用 SelectionArea 包裹，
+                    // 系统级选择手柄可任意框选，复制走系统菜单。
+                    child: _selectMode
+                        ? SelectionArea(
+                            child: ListView.builder(
+                              controller: _scroll,
+                              padding: const EdgeInsets.all(8),
+                              itemCount: AppLogger.instance.lines.length,
+                              itemBuilder: (context, index) {
+                                final line = AppLogger.instance.lines[index];
+                                return Padding(
+                                  padding: const EdgeInsets.symmetric(vertical: 2),
+                                  child: SelectableText(
+                                    line,
+                                    style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
+                                  ),
+                                );
+                              },
                             ),
+                          )
+                        : ListView.builder(
+                            controller: _scroll,
+                            padding: const EdgeInsets.all(8),
+                            itemCount: AppLogger.instance.lines.length,
+                            itemBuilder: (context, index) {
+                              final line = AppLogger.instance.lines[index];
+                              return GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onLongPress: () => _copyLine(line),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(vertical: 2),
+                                  child: Text(
+                                    line,
+                                    style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
+                                  ),
+                                ),
+                              );
+                            },
                           ),
-                        );
-                      },
-                    ),
                   ),
               ],
             ),

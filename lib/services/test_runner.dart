@@ -100,11 +100,19 @@ class TestRunner {
           case 0:
             device = await api.queryDevice(sn);
             heartbeat = Map<String, dynamic>.from(device.rawPayload);
+            final age = device.heartbeatAgeMinutes;
             if (!device.online) {
               emit(i, status: StepStatus.fail, detail: '设备不在线');
               failed = true;
+            } else if (age > 10) {
+              // 心跳超时说明设备实际已掉线。平台的 onlineStatus 字段不实时更新
+              // （实测 67 分钟前的心跳依然是 1），必须自己算时间差。
+              emit(i, status: StepStatus.fail,
+                  detail: '设备心跳已 $age 分钟未更新，实际已掉线，请让设备重新上电/连上 MQTT');
+              failed = true;
             } else {
-              emit(i, status: StepStatus.pass, detail: '在线 | deviceId=${device.deviceId} | 租户=${device.tenantId}');
+              emit(i, status: StepStatus.pass,
+                  detail: '在线 | deviceId=${device.deviceId} | 租户=${device.tenantId} | ${age}分钟前心跳');
             }
             break;
           case 1:
@@ -112,15 +120,20 @@ class TestRunner {
             final baselineId = await api.latestCommandId(sn: sn, visitTenantId: d.tenantId);
             final since = DateTime.now().millisecondsSinceEpoch;
             await api.sendCustomCommand(device: d, dataType: '131');
+            // 自定义指令的失败回执（15s 未收到 ACK）要等平台 ACK 超时才写入，
+            // 所以等待窗口必须大于 15 秒，否则必然先超时、拿不到原因。
             final ack = await api.waitCommandAck(
               sn: sn,
               sinceMs: since,
               command: '自定义指令',
               visitTenantId: d.tenantId,
               baselineId: baselineId,
+              timeout: const Duration(seconds: 25),
             );
             if (ack == null) {
-              emit(i, status: StepStatus.fail, detail: '心跳指令超时未收到回执');
+              emit(i, status: StepStatus.fail,
+                  detail: '心跳指令超时未收到回执。\n设备心跳正常但没应答自定义指令，'
+                      '通常也是设备没连上当前环境的 MQTT。请让设备重新上电/确认固件里的服务器地址。');
               failed = true;
             } else if (!ack.success) {
               emit(i, status: StepStatus.fail, detail: ack.failReason ?? '心跳指令失败');
@@ -130,11 +143,14 @@ class TestRunner {
             }
             break;
           case 2:
+            // 设备上报的 4g_rssi 是正数（模数），实际 dBm = -rssi。
+            // 阈值也是负值语义（默认 -60），判定 -rssi >= 阈值 为合格。
             final rssi = device!.rssi;
-            if (rssi >= config.rssiThreshold) {
-              emit(i, status: StepStatus.pass, detail: '$rssi ≥ ${config.rssiThreshold}');
+            final dbm = -rssi;
+            if (dbm >= config.rssiThreshold) {
+              emit(i, status: StepStatus.pass, detail: '$dbm dBm ≥ ${config.rssiThreshold} dBm（信号合格）');
             } else {
-              emit(i, status: StepStatus.fail, detail: '$rssi < ${config.rssiThreshold}，信号偏弱');
+              emit(i, status: StepStatus.fail, detail: '$dbm dBm < ${config.rssiThreshold} dBm，信号偏弱');
               failed = true;
             }
             break;
@@ -143,19 +159,23 @@ class TestRunner {
             baselineAudioId = await api.latestRecordingId(sn, startDevice.tenantId);
             final baselineId = await api.latestCommandId(sn: sn, visitTenantId: startDevice.tenantId);
             final since = DateTime.now().millisecondsSinceEpoch;
-            await api.sendStandardCommand(
+            final sendResult = await api.sendStandardCommand(
               deviceId: startDevice.deviceId, command: '开始录音', visitTenantId: startDevice.tenantId);
+            // 平台拒收时回执是【立即】写入的（实测 0 秒内就有），
+            // 所以用短超时去取，就能拿到平台的原文原因，不用干等 25 秒。
+            final rejected = ApiClient.isDispatchRejected(sendResult);
             final ack = await api.waitCommandAck(
               sn: sn,
               sinceMs: since,
               command: '开始录音',
               visitTenantId: startDevice.tenantId,
               baselineId: baselineId,
+              timeout: rejected ? const Duration(seconds: 6) : const Duration(seconds: 25),
             );
             if (ack?.success == true) {
               emit(i, status: StepStatus.pass, detail: '开始录音回执成功');
             } else {
-              emit(i, status: StepStatus.fail, detail: ack?.failReason ?? '开始录音超时');
+              emit(i, status: StepStatus.fail, detail: ack?.failReason ?? _rejectReason(startDevice, '开始录音'));
               failed = true;
             }
             break;
@@ -167,19 +187,21 @@ class TestRunner {
             final stopDevice = device!;
             final baselineId = await api.latestCommandId(sn: sn, visitTenantId: stopDevice.tenantId);
             final since = DateTime.now().millisecondsSinceEpoch;
-            await api.sendStandardCommand(
+            final sendResult = await api.sendStandardCommand(
               deviceId: stopDevice.deviceId, command: '结束录音', visitTenantId: stopDevice.tenantId);
+            final rejected = ApiClient.isDispatchRejected(sendResult);
             final ack = await api.waitCommandAck(
               sn: sn,
               sinceMs: since,
               command: '结束录音',
               visitTenantId: stopDevice.tenantId,
               baselineId: baselineId,
+              timeout: rejected ? const Duration(seconds: 6) : const Duration(seconds: 25),
             );
             if (ack?.success == true) {
               emit(i, status: StepStatus.pass, detail: '结束录音回执成功');
             } else {
-              emit(i, status: StepStatus.fail, detail: ack?.failReason ?? '结束录音超时');
+              emit(i, status: StepStatus.fail, detail: ack?.failReason ?? _rejectReason(stopDevice, '结束录音'));
               failed = true;
             }
             break;
@@ -266,6 +288,15 @@ class TestRunner {
   String _ext(String name) {
     final i = name.lastIndexOf('.');
     return i >= 0 ? name.substring(i + 1) : 'ogg';
+  }
+
+  /// 平台在下发阶段就拒收时的诊断文案。
+  /// 实测这类拒收绝大多数是"设备 MQTT 没连当前环境"，
+  /// 例如 ZEEKR20260101800019 心跳正常但下发全部失败。
+  String _rejectReason(DeviceInfo device, String command) {
+    return '平台拒收「$command」：设备未连接当前环境的 MQTT 服务或已离线。'
+        '\n该设备心跳正常（deviceId=${device.deviceId}，租户=${device.tenantId}），'
+        '但指令送不到设备。请让设备重连 SIT 环境的 MQTT（重新上电/改固件里的服务器地址）后重试。';
   }
 }
 

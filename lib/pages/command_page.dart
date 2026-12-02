@@ -98,18 +98,23 @@ class _CommandPageState extends State<CommandPage> {
         final baselineId = await widget.api.latestCommandId(sn: sn, visitTenantId: device.tenantId);
         final since = DateTime.now().millisecondsSinceEpoch;
         String ackCommand;
+        Map<String, dynamic> sendResult = const {};
+        // 自定义指令的失败回执要等平台 ACK 超时（15s）才写入，
+        // 只有标准指令的拒收回执是【立即】写入的。所以短超时只用于标准指令。
+        var isCustom = false;
         if (_commandKey == 'heartbeat' || _commandKey == 'custom') {
+          isCustom = true;
           final dataType = _commandKey == 'heartbeat' ? '131' : _dataType.text.trim();
           if (dataType.isEmpty) throw Exception('dataType 不能为空');
           Map<String, dynamic> paras = {};
           if (_commandKey == 'custom' && _paras.text.trim().isNotEmpty) {
             paras = Map<String, dynamic>.from(_parseParas(_paras.text));
           }
-          await widget.api.sendCustomCommand(device: device, dataType: dataType, paras: paras);
+          sendResult = await widget.api.sendCustomCommand(device: device, dataType: dataType, paras: paras);
           ackCommand = '自定义指令';
         } else {
           final spec = _standardSpec(_commandKey);
-          await widget.api.sendStandardCommand(
+          sendResult = await widget.api.sendStandardCommand(
             deviceId: device.deviceId,
             command: spec['command']!,
             params: spec['params']!,
@@ -117,19 +122,29 @@ class _CommandPageState extends State<CommandPage> {
           );
           ackCommand = spec['command']!;
         }
+        // 标准指令被平台拒收时，回执是【立即】写入的（实测 0 秒内就有），
+        // 用短超时去取回执就能拿到平台原文原因，不必干等 25 秒。
+        final rejected = !isCustom && ApiClient.isDispatchRejected(sendResult);
         final ack = await widget.api.waitCommandAck(
           sn: sn,
           sinceMs: since,
           command: ackCommand,
           visitTenantId: device.tenantId,
           baselineId: baselineId,
+          timeout: rejected ? const Duration(seconds: 6) : const Duration(seconds: 25),
         );
         final success = ack?.success == true;
         final row = <String, dynamic>{
           'SM码': sn,
           '指令': commandLabels[_commandKey],
           '结果': success ? '成功' : '失败',
-          '详情': success ? '设备应答成功' : (ack?.failReason ?? '等待回执超时'),
+          '详情': success
+              ? '设备应答成功'
+              : (ack?.failReason ??
+                  (rejected
+                      ? '平台拒收：设备未连接当前环境的 MQTT 服务或已离线'
+                          '（心跳正常 deviceId=${device.deviceId}，租户=${device.tenantId}）'
+                      : '等待回执超时')),
           '时间': DateTime.now().toIso8601String(),
           'deviceId': device.deviceId,
           'deviceNo': device.deviceNo,

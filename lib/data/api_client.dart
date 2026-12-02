@@ -36,34 +36,49 @@ class ApiClient {
 
   String? _accessToken;
   DateTime? _tokenExpiry;
+  Future<void>? _loginFuture;
   final http.Client _http = http.Client();
 
   String get _root => baseUrl.endsWith('/') ? baseUrl.substring(0, baseUrl.length - 1) : baseUrl;
 
   Future<void> login() async {
-    final response = await _http.post(
-      Uri.parse('$_root/system/auth/login'),
-      headers: {'tenant-id': tenantId, 'Content-Type': 'application/json'},
-      body: jsonEncode({'username': username, 'password': password}),
-    ).timeout(const Duration(seconds: 20));
-    final json = _decode(response);
-    if (json['code'] != 0 || json['data'] is! Map) {
-      throw ApiException('登录失败：${json['msg'] ?? '未知错误'}');
+    try {
+      final response = await _http.post(
+        Uri.parse('$_root/system/auth/login'),
+        headers: {'tenant-id': tenantId, 'Content-Type': 'application/json'},
+        body: jsonEncode({'username': username, 'password': password}),
+      ).timeout(const Duration(seconds: 20));
+      final json = _decode(response);
+      if (json['code'] != 0 || json['data'] is! Map) {
+        final msg = json['msg']?.toString() ?? '未知错误';
+        throw ApiException('平台登录失败：$msg');
+      }
+      final data = json['data'] as Map;
+      _accessToken = data['accessToken']?.toString();
+      final expires = (data['expiresTime'] as num?)?.toInt() ?? 0;
+      // 平台 token 有效期约 30 分钟；提前 1 分钟刷新，避免边界过期。
+      _tokenExpiry = expires > 0
+          ? DateTime.fromMillisecondsSinceEpoch(expires)
+          : DateTime.now().add(const Duration(minutes: 30));
+      AppLogger.instance.info('平台登录成功');
+    } on TimeoutException {
+      throw const ApiException('平台登录超时，请检查手机网络');
+    } on SocketException {
+      throw const ApiException('平台登录失败：网络连接失败，请检查手机网络');
     }
-    final data = json['data'] as Map;
-    _accessToken = data['accessToken']?.toString();
-    final expires = (data['expiresTime'] as num?)?.toInt() ?? 0;
-    _tokenExpiry = expires > 0
-        ? DateTime.fromMillisecondsSinceEpoch(expires)
-        : DateTime.now().add(const Duration(minutes: 15));
-    AppLogger.instance.info('平台登录成功');
   }
 
   Future<void> _ensureLogin() async {
     if (_accessToken == null ||
         _tokenExpiry == null ||
         DateTime.now().isAfter(_tokenExpiry!.subtract(const Duration(minutes: 1)))) {
-      await login();
+      // 并发请求共用同一个登录 Future，避免同时打多次登录互相覆盖 token。
+      final future = _loginFuture ??= login();
+      try {
+        await future;
+      } finally {
+        _loginFuture = null;
+      }
     }
   }
 
@@ -214,6 +229,16 @@ class ApiClient {
     return Map<String, dynamic>.from(json['data'] ?? {});
   }
 
+  /// 平台下发阶段就拒收（failed>0 且 success==0）时返回 true。
+  /// 这说明指令根本没送出去——通常是设备 MQTT 没连当前环境或设备离线。
+  /// 此时不要立刻报错，因为平台会在回执表里写入非常精确的原因
+  /// （如"设备未连接当前环境的 MQTT 服务"），先把它取出来更有价值。
+  static bool isDispatchRejected(Map<String, dynamic> data) {
+    final failed = (data['failed'] as num?)?.toInt() ?? 0;
+    final success = (data['success'] as num?)?.toInt() ?? 0;
+    return failed > 0 && success == 0;
+  }
+
   Future<Map<String, dynamic>> sendCustomCommand({
     required DeviceInfo device,
     required String dataType,
@@ -289,7 +314,7 @@ class ApiClient {
     required String command,
     int? visitTenantId,
     int baselineId = 0,
-    Duration timeout = const Duration(seconds: 15),
+    Duration timeout = const Duration(seconds: 25),
   }) async {
     // 平台 createTime 只到秒，客户端毫秒时间在同一秒内必然更大，
     // 向下取整到秒并留 3 秒容差，作为没有 id 基线时的兜底过滤。
@@ -328,10 +353,70 @@ class ApiClient {
       }
       await Future<void>.delayed(const Duration(seconds: 1));
     }
+    // 超时后做最后一次全量扫描：不带 sn 过滤也没关系，只取该设备本轮新回执里
+    // 最新的一条，把平台给出的准确原因（设备未连接当前环境 MQTT / 设备不在线等）
+    // 挖出来返回，避免用户只看到一句无用的"等待回执超时"。
+    final last = await _latestAckForDevice(
+      sn: sn,
+      command: command,
+      visitTenantId: visitTenantId,
+      baselineId: baselineId,
+      sinceLowerBound: sinceLowerBound,
+    );
+    if (last != null) {
+      AppLogger.instance.info(
+        '回执延迟到达：$command | id=${last.id} status=${last.status} '
+        '原因=${last.failReason ?? '-'} | 扫描 $scanned 条 | 命令匹配 $matched 条',
+      );
+      return last;
+    }
     AppLogger.instance.error(
       '回执超时：$command | 扫描 $scanned 条 | 命令匹配 $matched 条 | 基线id=$baselineId',
     );
     return null;
+  }
+
+  /// 取该设备在本次下发之后、且命令匹配的最新一条【已终结】回执。
+  /// 用于超时兜底：平台的失败结论（如"MQTT 未连接当前环境"）往往比 App 的超时
+  /// 晚几秒才写入，这条记录里就藏着真正的原因。
+  /// 只返回已终结（success/failed）的记录，避免把 status=0 的中间态
+  /// 当成结论抛给用户，那样只会显示一条错误的失败原因。
+  Future<CommandAck?> _latestAckForDevice({
+    required String sn,
+    required String command,
+    int? visitTenantId,
+    int baselineId = 0,
+    required int sinceLowerBound,
+  }) async {
+    try {
+      final json = await _request(
+        'GET',
+        '/iot/command/page',
+        query: {'pageNo': 1, 'pageSize': 100, 'sn': sn},
+        visitTenantId: visitTenantId,
+      );
+      final list = (json['data']?['list'] as List?) ?? [];
+      CommandAck? newest;
+      for (final item in list) {
+        final row = Map<String, dynamic>.from(item as Map);
+        if (row['sn']?.toString() != sn) continue;
+        final id = (row['id'] as num?)?.toInt() ?? 0;
+        if (baselineId > 0) {
+          if (id <= baselineId) continue;
+        } else {
+          final createTime = (row['createTime'] as num?)?.toInt() ?? 0;
+          if (createTime < sinceLowerBound) continue;
+        }
+        if (row['command']?.toString() != command) continue;
+        final ack = CommandAck.fromJson(row);
+        if (!ack.settled) continue;
+        if (newest == null || ack.id > newest.id) newest = ack;
+      }
+      return newest;
+    } catch (e) {
+      AppLogger.instance.error('兜底读取最新回执失败：$e');
+      return null;
+    }
   }
 
   Future<File> downloadAudio({
