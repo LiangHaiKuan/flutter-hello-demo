@@ -10,16 +10,27 @@
 library;
 
 /// 显示用的版本名（与 pubspec 的 `version:` 前半段一致）。
-const String kAppVersionName = '1.1.0';
+const String kAppVersionName = '1.1.1';
 
 /// Android versionCode（与 pubspec 的 `version:` 后半段一致）。
-const int kAppVersionCode = 2;
+const int kAppVersionCode = 3;
 
 /// App 名称（界面标题用）。
 const String kAppName = '蓝牙批量下发指令';
 
 /// 各版本更新内容（**新版在最前面**）。
 const List<AppRelease> kAppReleases = <AppRelease>[
+  AppRelease(
+    version: '1.1.1',
+    code: 3,
+    date: '2026-12-03',
+    items: <String>[
+      'App 图标：蓝底白字「下发 / 指令」两行（替换安卓默认图标）',
+      '不勾校验也记录设备真实回包：指令明细里照样有「收 XXX」',
+      '扫码配置新增黑白名单：黑名单拦截 / 白名单只放行，支持 TXT 导入，按系列隔离',
+      '扫码输入卡片加「扫码配置」入口，黑白名单启用后卡片上有提示',
+    ],
+  ),
   AppRelease(
     version: '1.1.0',
     code: 2,

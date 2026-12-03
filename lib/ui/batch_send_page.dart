@@ -7,6 +7,7 @@ import '../ble/generic_scanner.dart';
 import '../ble/t11_naming.dart';
 import '../config/app_constants.dart';
 import '../data/bt_param_store.dart';
+import '../data/code_list_store.dart';
 import '../data/send_record.dart';
 import '../data/send_record_store.dart';
 import '../queue/send_queue_controller.dart';
@@ -102,6 +103,10 @@ class _BatchSendPageState extends State<BatchSendPage> {
   late final ScanInputStore _scanInput =
       ScanInputStore(seriesId: widget.series.id);
 
+  /// 黑白名单（与扫码配置同源，按系列隔离）。
+  late final CodeListStore _codeLists =
+      CodeListStore(seriesId: widget.series.id);
+
   // ---- 通用系列（扫描勾选式）----
   final TextEditingController _nameCtl = TextEditingController();
   GenericScanner? _scanner;
@@ -120,6 +125,7 @@ class _BatchSendPageState extends State<BatchSendPage> {
     super.initState();
     _records.load();
     _scanInput.load();
+    _codeLists.load();
     if (_scanList) {
       _scanner = GenericScanner();
     }
@@ -143,6 +149,7 @@ class _BatchSendPageState extends State<BatchSendPage> {
     _records.dispose();
     _bt.dispose();
     _scanInput.dispose();
+    _codeLists.dispose();
     _scroll.dispose();
     super.dispose();
   }
@@ -234,7 +241,10 @@ class _BatchSendPageState extends State<BatchSendPage> {
   Future<void> _openCameraScan() async {
     final codes = await Navigator.of(context).push<List<String>>(
       MaterialPageRoute(
-        builder: (_) => CameraScanPage(store: _scanInput),
+        builder: (_) => CameraScanPage(
+          store: _scanInput,
+          codeLists: _codeLists,
+        ),
       ),
     );
     if (codes == null || codes.isEmpty || !mounted) return;
@@ -247,6 +257,30 @@ class _BatchSendPageState extends State<BatchSendPage> {
       _snCtl.text = buf.toString();
     });
     _toast('📷 已推送 ${codes.length} 个到扫码输入框');
+  }
+
+  /// 打开「扫码配置」（扫描方式 / 数量过滤 / 码文本处理 / 黑白名单）。
+  Future<void> _openScanConfig() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => ScanConfigPage(
+          store: _scanInput,
+          codeLists: _codeLists,
+        ),
+      ),
+    );
+    if (mounted) setState(() {});
+  }
+
+  /// 黑白名单启用状态摘要（空串 = 都没启用）。
+  String _scanListNote() {
+    final b = _codeLists.blacklistEnabled;
+    final w = _codeLists.whitelistEnabled;
+    if (!b && !w) return '';
+    final parts = <String>[];
+    if (b) parts.add('黑名单 ${_codeLists.blacklistCount} 条（拦截名单内）');
+    if (w) parts.add('白名单 ${_codeLists.whitelistCount} 条（只放行名单内）');
+    return '黑白名单已启用：${parts.join('；')}';
   }
 
   // -------------------- 调整上限（两种形态共用）--------------------
@@ -363,6 +397,87 @@ class _BatchSendPageState extends State<BatchSendPage> {
 
   // -------------------- 开始下发 --------------------
 
+  /// 黑白名单过滤：黑名单内 / 不在白名单内 → 拦下（黑名单优先）。
+  ({List<String> pass, Map<String, String> blocked}) _filterByCodeLists(
+      List<String> codes) {
+    final pass = <String>[];
+    final blocked = <String, String>{};
+    for (final c in codes) {
+      final reason = _codeLists.blockReasonFor(c);
+      if (reason == null) {
+        pass.add(c);
+      } else {
+        blocked[c] = reason;
+      }
+    }
+    return (pass: pass, blocked: blocked);
+  }
+
+  /// 有码被拦下时告知用户，并让用户决定是否下发其余的。
+  Future<bool?> _showBlockedDialog(
+      Map<String, String> blocked, int passCount) {
+    return showDialog<bool>(
+      context: context,
+      builder: (ctx) {
+        final theme = Theme.of(ctx);
+        final cs = theme.colorScheme;
+        final entries = blocked.entries.toList();
+        const maxShow = 12;
+        return AlertDialog(
+          title: Row(children: [
+            Icon(Icons.shield_outlined, size: 22, color: cs.error),
+            const SizedBox(width: 8),
+            Text('黑白名单拦下 ${blocked.length} 台'),
+          ]),
+          content: SizedBox(
+            width: 380,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (final e in entries.take(maxShow))
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: Text(
+                        '${e.key}　—　${e.value}',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                    ),
+                  if (entries.length > maxShow)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text('…还有 ${entries.length - maxShow} 台',
+                          style: theme.textTheme.bodySmall
+                              ?.copyWith(color: cs.outline)),
+                    ),
+                  const SizedBox(height: 10),
+                  Text(
+                    passCount > 0
+                        ? '这 ${blocked.length} 台不会下发，其余的 $passCount 台照常下发。'
+                        : '所有设备都被拦下了，没有可下发的设备。',
+                    style: theme.textTheme.bodySmall,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('取消'),
+            ),
+            if (passCount > 0)
+              FilledButton(
+                onPressed: () => Navigator.of(ctx).pop(true),
+                child: Text('只下发 $passCount 台'),
+              ),
+          ],
+        );
+      },
+    );
+  }
+
   /// 把扫码内容按系列的连接策略归一化成「目标 + 记录标识」。
   ({List<({String target, String recordId})>? targets, String? error})
       _buildTargets(List<String> accepted) {
@@ -427,6 +542,17 @@ class _BatchSendPageState extends State<BatchSendPage> {
       return;
     }
 
+    // ---- 黑白名单：扫码枪直接贴进输入框的码，这里再筛一遍 ----
+    final filtered = _filterByCodeLists(scan.accepted);
+    if (filtered.blocked.isNotEmpty) {
+      final go = await _showBlockedDialog(filtered.blocked, filtered.pass.length);
+      if (go != true || !mounted) return;
+    }
+    if (filtered.pass.isEmpty) {
+      _toast('全部设备都被黑白名单拦下了，没有可下发的设备');
+      return;
+    }
+
     // ---- 参数必须完全合法才允许进入下发 ----
     final paramErr = _bt.validateAll();
     if (paramErr != null) {
@@ -434,7 +560,7 @@ class _BatchSendPageState extends State<BatchSendPage> {
       return;
     }
 
-    final built = _buildTargets(scan.accepted);
+    final built = _buildTargets(filtered.pass);
     if (built.targets == null) {
       _toast(built.error ?? '输入有误');
       return;
@@ -665,15 +791,20 @@ class _BatchSendPageState extends State<BatchSendPage> {
               },
             ),
           ] else if (widget.series.filterReady)
-            _TargetInputCard(
-              controller: _snCtl,
-              maxCount: _maxDeviceCount,
-              isCustomMax: _maxDeviceCount != kMaxDeviceCount,
-              hint: widget.series.scanHint,
-              onPreview: _previewScan,
-              onAdjustMax: _adjustMaxCount,
-              onClear: _clearInput,
-              onCameraScan: _openCameraScan,
+            AnimatedBuilder(
+              animation: _codeLists,
+              builder: (context, _) => _TargetInputCard(
+                controller: _snCtl,
+                maxCount: _maxDeviceCount,
+                isCustomMax: _maxDeviceCount != kMaxDeviceCount,
+                hint: widget.series.scanHint,
+                listNote: _scanListNote(),
+                onPreview: _previewScan,
+                onAdjustMax: _adjustMaxCount,
+                onClear: _clearInput,
+                onCameraScan: _openCameraScan,
+                onScanConfig: _openScanConfig,
+              ),
             )
           else
             _PlaceholderCard(seriesName: widget.series.displayName),
@@ -723,6 +854,9 @@ class _BatchSendPageState extends State<BatchSendPage> {
                   '只要有一条指令校验不通过，这一台立即判失败并断开，不影响队列继续下一台',
                   '「超时时间」是等回包的最长时间；「下一条延时」是两条指令之间的间隔',
                   '勾选了「成功指令」就必须填通知特征 UUID，否则参数校验不通过',
+                  '没勾校验也会记录设备真实回包——前提是填了通知特征 UUID（不填就收不到）',
+                  if (!_scanList && widget.series.filterReady)
+                    '扫码配置里可启用黑名单 / 白名单：被拦下的码不下发',
                   if (_scanList)
                     '通用系列没有 SM 码：靠「蓝牙名称 + 信号下限」圈定设备，勾选后才下发'
                   else if (!widget.series.filterReady)
@@ -860,6 +994,8 @@ class _TargetInputCard extends StatelessWidget {
     required this.onAdjustMax,
     required this.onClear,
     required this.onCameraScan,
+    required this.onScanConfig,
+    this.listNote = '',
   });
 
   final TextEditingController controller;
@@ -868,10 +1004,14 @@ class _TargetInputCard extends StatelessWidget {
 
   /// 各系列不同的输入示例。
   final String hint;
+
+  /// 黑白名单启用状态摘要（空串 = 隐藏该行）。
+  final String listNote;
   final VoidCallback onPreview;
   final VoidCallback onAdjustMax;
   final VoidCallback onClear;
   final VoidCallback onCameraScan;
+  final VoidCallback onScanConfig;
 
   @override
   Widget build(BuildContext context) {
@@ -978,6 +1118,12 @@ class _TargetInputCard extends StatelessWidget {
                     icon: Icons.content_copy,
                     text: '有 ${scan.duplicates.length} 个重复扫码，已自动去重',
                   ),
+                if (listNote.isNotEmpty)
+                  _Hint(
+                    color: Colors.orange.shade800,
+                    icon: Icons.shield_outlined,
+                    text: '$listNote（点「扫码配置」可改）',
+                  ),
                 const SizedBox(height: 10),
                 Wrap(
                   spacing: 8,
@@ -1003,6 +1149,11 @@ class _TargetInputCard extends StatelessWidget {
                       ),
                       label: Text(isCustomMax ? '上限 $maxCount（已改）' : '调整上限'),
                       onPressed: onAdjustMax,
+                    ),
+                    TextButton.icon(
+                      icon: const Icon(Icons.tune, size: 18),
+                      label: const Text('扫码配置'),
+                      onPressed: onScanConfig,
                     ),
                     if (hasText)
                       TextButton.icon(

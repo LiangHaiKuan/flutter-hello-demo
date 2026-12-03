@@ -158,6 +158,9 @@ class DeviceSender {
   /// 每条指令的收发明细（给数据记录 / CSV）。
   final List<CmdStep> _steps = [];
 
+  /// 「不校验也收包」时的数据到达回调（收到通知就续一次静默计时）。
+  void Function()? _rxHook;
+
   SendProgressListener? _listener;
   String _mac = '';
 
@@ -175,6 +178,7 @@ class DeviceSender {
     _replies.clear();
     _steps.clear();
     _rxBuffer.clear();
+    _rxHook = null;
     _completer = Completer<SendResult>();
 
     _overallTimer?.cancel();
@@ -257,22 +261,28 @@ class DeviceSender {
       _log('已定位特征：写入=${located.$1.uuid.str}'
           '${located.$2 == null ? '（无通知特征）' : '，通知=${located.$2!.uuid.str}'}');
 
-      // ---- 5. 订阅通知（有校验需求才订阅）----
+      // ---- 5. 订阅通知 ----
+      // 只要能定位到通知特征就订阅：**即使没勾选校验，也要把设备真实回包记下来**。
       final needNotify = job.commands.any((c) => c.needReply);
-      if (needNotify) {
+      if (needNotify || _notifyChar != null) {
         _notify(SendStage.notifying, 0, job.commands.length);
         final subErr = await _subscribeNotify();
         if (_aborted) return _cancelled();
         if (subErr != null) {
-          return _finish(SendResult.fail(
-            subErr,
-            durationMs: sw.elapsedMilliseconds,
-            mac: _mac,
-          ));
+          // 有指令要校验 → 订阅不上只能认输；纯记录 → 照常下发，只是回包为空
+          if (needNotify) {
+            return _finish(SendResult.fail(
+              subErr,
+              durationMs: sw.elapsedMilliseconds,
+              mac: _mac,
+            ));
+          }
+          _log('订阅通知失败（本次指令都不校验，继续下发，回包记为空）：$subErr');
+        } else {
+          _log('✅ 已订阅通知特征，开始下发指令');
         }
-        _log('✅ 已订阅通知特征，开始下发指令');
       } else {
-        _log('本次指令都不校验回包，不订阅通知');
+        _log('设备没有通知特征，也没有指令需要校验：不订阅，直接下发');
       }
 
       // ---- 6. 逐条下发 ----
@@ -516,6 +526,8 @@ class DeviceSender {
     if (data.isEmpty) return;
     _rxBuffer.addAll(data);
     A4Log.detail('收到通知（${data.length}B）: ${spacedHex(data)}');
+    // 不校验的指令也靠这个回调续「收包静默计时」
+    _rxHook?.call();
 
     final w = _waiter;
     if (w == null || w.completer.isCompleted) return;
@@ -569,14 +581,18 @@ class DeviceSender {
       return false;
     }
     if (!cmd.needReply) {
-      _replies[index] = '';
+      // 没勾校验也要把设备的真实回包记下来：发完等一小段收包窗口再收手
+      final replyHex = await _collectReply(cmd);
+      _replies[index] = replyHex;
       _steps[index] = CmdStep(
         index: index,
         sendHex: sendHex,
-        replyHex: '',
+        replyHex: replyHex,
         ok: true,
-        note: '未校验',
+        note: replyHex.isEmpty ? '未校验·无回包' : '未校验',
       );
+      _log('📥 第 ${index + 1} 条设备回包（未校验，仅记录）: '
+          '${replyHex.isEmpty ? '无' : replyHex}');
       return true;
     }
 
@@ -613,6 +629,42 @@ class DeviceSender {
     }
   }
 
+  /// 不校验回包时，也开一段「收包窗口」把设备真实回复收下来。
+  ///
+  /// - 上限 = 该指令的「超时时间」（钳在 80~800ms，避免拖慢整条队列）；
+  /// - 一旦收到数据，再等 80ms 静默就收尾（避免把分帧数据截断）；
+  /// - 没订阅通知 / 设备不回包 → 返回空串，本条仍算通过（因为本来就没勾校验）。
+  Future<String> _collectReply(SendCommand cmd) async {
+    if (_notifySub == null) return '';
+    final cap = cmd.timeoutMs < 80
+        ? 80
+        : (cmd.timeoutMs > 800 ? 800 : cmd.timeoutMs);
+    final done = Completer<void>();
+    Timer? quiet;
+
+    void arm(int ms) {
+      quiet?.cancel();
+      quiet = Timer(Duration(milliseconds: ms), () {
+        if (!done.isCompleted) done.complete();
+      });
+    }
+
+    _rxHook = () => arm(80);
+    if (_rxBuffer.isNotEmpty) arm(80);
+    final hard = Timer(Duration(milliseconds: cap), () {
+      if (!done.isCompleted) done.complete();
+    });
+
+    try {
+      await done.future;
+    } finally {
+      hard.cancel();
+      quiet?.cancel();
+      _rxHook = null;
+    }
+    return spacedHex(_rxBuffer);
+  }
+
   Future<bool> _writeBytes(List<int> bytes) async {
     final ch = _writeChar;
     if (ch == null) return false;
@@ -641,6 +693,7 @@ class DeviceSender {
     _overallTimer?.cancel();
     _overallTimer = null;
     _waiter = null;
+    _rxHook = null;
 
     _notifySub?.cancel();
     _notifySub = null;

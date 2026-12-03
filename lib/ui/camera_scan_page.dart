@@ -9,6 +9,7 @@ import '../data/code_list_store.dart';
 import '../data/scan_input_store.dart';
 import '../util/a4_log.dart';
 import '../util/scan_feedback.dart';
+import 'code_list_editor_page.dart';
 
 export '../data/scan_input_store.dart' show ScanInputStore;
 
@@ -441,7 +442,10 @@ class _CameraScanPageState extends State<CameraScanPage> {
                   if (!mounted) return;
                   await Navigator.of(context).push<void>(
                     MaterialPageRoute(
-                      builder: (_) => ScanConfigPage(store: _cfg),
+                      builder: (_) => ScanConfigPage(
+                        store: _cfg,
+                        codeLists: widget.codeLists,
+                      ),
                     ),
                   );
                   if (!mounted) return;
@@ -671,9 +675,12 @@ class _ScannedListPanel extends StatelessWidget {
 // -------------------- 扫码配置页（左下角「配置」进入，整屏）--------------------
 
 class ScanConfigPage extends StatefulWidget {
-  const ScanConfigPage({super.key, required this.store});
+  const ScanConfigPage({super.key, required this.store, this.codeLists});
 
   final ScanInputStore store;
+
+  /// 黑白名单仓库（传入才显示「黑白名单」配置段）。
+  final CodeListStore? codeLists;
 
   @override
   State<ScanConfigPage> createState() => _ScanConfigPageState();
@@ -681,6 +688,7 @@ class ScanConfigPage extends StatefulWidget {
 
 class _ScanConfigPageState extends State<ScanConfigPage> {
   ScanInputStore get s => widget.store;
+  CodeListStore? get l => widget.codeLists;
 
   // 每个输入框一个一次性控制器：内容只在打开页面时读一次，
   // 用户修改直接写回存储，**不用 AnimatedBuilder 整页重建**——
@@ -888,6 +896,69 @@ class _ScanConfigPageState extends State<ScanConfigPage> {
                   unit: '个字符',
                 ),
               ),
+              if (l != null) ...[
+                section('黑白名单（扫码时拦截）'),
+                row(
+                  '启用黑名单（名单内拦截）',
+                  Switch(
+                    value: l!.blacklistEnabled,
+                    onChanged: (v) =>
+                        setState(() => l!.setBlacklistEnabled(v)),
+                  ),
+                  note: '名单里的码扫进来会被拦下，不进扫码输入框',
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(top: 2, bottom: 6),
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      icon: const Icon(Icons.block, size: 16),
+                      label: Text('编辑黑名单（当前 ${l!.blacklistCount} 条）'),
+                      onPressed: () async {
+                        await Navigator.of(context).push<void>(
+                          MaterialPageRoute(
+                            builder: (_) => CodeListEditorPage(
+                                kind: 'black', store: l!),
+                          ),
+                        );
+                        if (mounted) setState(() {});
+                      },
+                    ),
+                  ),
+                ),
+                row(
+                  '启用白名单（名单外拦截）',
+                  Switch(
+                    value: l!.whitelistEnabled,
+                    onChanged: (v) =>
+                        setState(() => l!.setWhitelistEnabled(v)),
+                  ),
+                  note: '只有名单里的码放行，其它一律拦下',
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(top: 2, bottom: 6),
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      icon: const Icon(Icons.verified_user, size: 16),
+                      label: Text('编辑白名单（当前 ${l!.whitelistCount} 条）'),
+                      onPressed: () async {
+                        await Navigator.of(context).push<void>(
+                          MaterialPageRoute(
+                            builder: (_) => CodeListEditorPage(
+                                kind: 'white', store: l!),
+                          ),
+                        );
+                        if (mounted) setState(() {});
+                      },
+                    ),
+                  ),
+                ),
+                Text('同一个码同时出现在两个名单时，以黑名单为准（拦截）。',
+                    style: theme.textTheme.bodySmall
+                        ?.copyWith(color: cs.onSurfaceVariant)),
+              ],
+
               const SizedBox(height: 8),
               Center(
                 child: FilledButton(

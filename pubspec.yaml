@@ -2,7 +2,7 @@ name: ble_batch_send
 description: "蓝牙批量下发指令工具（多系列 · 逐台连接 · 订阅特征 · 下发校验 · 自动断开）"
 publish_to: 'none'
 
-version: 1.1.0+2
+version: 1.1.1+3
 
 environment:
   sdk: '>=3.0.0 <4.0.0'
@@ -29,6 +29,8 @@ dependencies:
   flutter_tts: ^4.2.5
   # 配置二维码生成
   qr_flutter: ^4.1.0
+  # 黑白名单 TXT 导入（与 main 分支同版本，已验证云编译通过）
+  file_picker: ^10.3.3
 
 dev_dependencies:
   flutter_test:
