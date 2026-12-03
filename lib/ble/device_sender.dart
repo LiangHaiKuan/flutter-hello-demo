@@ -608,14 +608,14 @@ class DeviceSender {
 
     final ch = _notifyChar;
     if (ch != null) {
-      unawaited(ch.setNotifyValue(false).catchError((_) {}));
+      _silently(ch.setNotifyValue(false));
     }
     _notifyChar = null;
     _writeChar = null;
 
     final dev = _device;
     if (dev != null) {
-      unawaited(dev.disconnect().catchError((_) {}));
+      _silently(dev.disconnect());
     }
     _device = null;
 
@@ -638,6 +638,14 @@ class DeviceSender {
 
   void _notify(SendStage stage, int sent, int total) {
     _listener?.call(stage, sent, total);
+  }
+
+  /// 收尾时「发了就不管」的异步动作（断开连接 / 取消订阅）：
+  /// 失败只记细节日志，不影响本台结果，也不抛未捕获异常。
+  void _silently(Future<void> future) {
+    unawaited(future.then((_) {}, onError: (Object e) {
+      A4Log.detail('收尾动作异常（忽略）: $e');
+    }));
   }
 }
 

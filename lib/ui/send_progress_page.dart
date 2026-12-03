@@ -65,7 +65,7 @@ class _SendProgressPageState extends State<SendProgressPage> {
                 ? const Center(child: Text('队列为空'))
                 : ListView.separated(
                     itemCount: widget.queue.tasks.length,
-                    separatorBuilder: (_, _) =>
+                    separatorBuilder: (context, index) =>
                         const Divider(height: 1, indent: 16, endIndent: 16),
                     itemBuilder: (_, i) =>
                         _TaskTile(task: widget.queue.tasks[i]),

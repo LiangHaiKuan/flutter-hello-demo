@@ -5,7 +5,6 @@ import '../ble/device_sender.dart';
 import '../ble/t11_naming.dart';
 import '../config/app_constants.dart';
 import '../data/bt_param_store.dart';
-import '../data/scan_input_store.dart';
 import '../data/send_record.dart';
 import '../data/send_record_store.dart';
 import '../queue/send_queue_controller.dart';
@@ -94,7 +93,7 @@ class _BatchSendPageState extends State<BatchSendPage> {
       ScanInputStore(seriesId: widget.series.id);
 
   /// 语音播报开关（每台结束播报成功/失败）。
-  bool _voiceEnabled = true;
+  static const bool _voiceEnabled = true;
 
   @override
   void initState() {
