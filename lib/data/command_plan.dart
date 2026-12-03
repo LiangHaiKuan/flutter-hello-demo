@@ -16,7 +16,8 @@ import 'dart:typed_data';
 
 /// 指令文本的解释方式。
 enum CmdFormat {
-  /// 16 进制：`FF 55 AA 02 90 01 00`（空格 / 逗号 / 连字符 / 0x 前缀都兼容）。
+  /// 16 进制：`FF55AA001D`（连续）或 `FF 55 AA 00 1D`（带空格）都认，
+  /// 逗号 / 连字符 / 冒号 / 0x 前缀同样兼容。
   hex,
 
   /// ASCII / 文本：直接按 UTF-8 编码成字节，如 `AT+VER?`。
@@ -94,7 +95,8 @@ class SendCommand {
     final tag = '第 ${index + 1} 条指令';
     if (text.trim().isEmpty) return '$tag：下发指令不能为空';
     if (format == CmdFormat.hex && parseHexBytes(text) == null) {
-      return '$tag：下发指令不是合法的 16 进制（示例：FF 55 AA 01）';
+      return '$tag：下发指令不是合法的 16 进制'
+          '（示例：FF55AA001D 或 FF 55 AA 00 1D）';
     }
     if (checkSuccess && successText.trim().isEmpty) {
       return '$tag：勾选了「成功指令」但内容为空';
@@ -166,9 +168,71 @@ class SendCommand {
 // 编解码工具
 // ═══════════════════════════════════════════════════════════════════
 
+/// 单条指令的「发了什么 / 收到什么」明细 —— 数据记录（表格 + CSV）用。
+///
+/// 一台设备有 N 条指令就有 N 个 [CmdStep]，顺序即下发顺序；
+/// 某条失败时后面没跑到的指令不会出现在列表里。
+class CmdStep {
+  const CmdStep({
+    required this.index,
+    required this.sendHex,
+    required this.replyHex,
+    required this.ok,
+    this.note = '',
+  });
+
+  /// 第几条（从 0 开始）。
+  final int index;
+
+  /// 实际写进特征的字节（HEX，带空格）。
+  final String sendHex;
+
+  /// 这条指令收到的回包（HEX，带空格；没收到/没校验为空）。
+  final String replyHex;
+
+  /// 这条是否通过。
+  final bool ok;
+
+  /// 备注：`未校验` / `超时无回包` / `回包不匹配` / `写入失败` 等。
+  final String note;
+
+  /// 单条的人读文本，如 `1)发 FF55AA001D 收 FF55AA001D ✔`。
+  String get lineText {
+    final s = sendHex.isEmpty ? '（空）' : sendHex;
+    final r = replyHex.isEmpty ? '无' : replyHex;
+    final mark = ok ? '✔' : '✘';
+    final tail = note.isEmpty ? '' : '（$note）';
+    return '${index + 1})发 $s 收 $r $mark$tail';
+  }
+
+  Map<String, dynamic> toJson() => {
+        'index': index,
+        'send': sendHex,
+        'reply': replyHex,
+        'ok': ok,
+        'note': note,
+      };
+
+  static CmdStep fromJson(Map<String, dynamic> j) => CmdStep(
+        index: (j['index'] as num?)?.toInt() ?? 0,
+        sendHex: (j['send'] ?? '').toString(),
+        replyHex: (j['reply'] ?? '').toString(),
+        ok: j['ok'] == true,
+        note: (j['note'] ?? '').toString(),
+      );
+}
+
+/// 一堆指令明细 → 一行可读文本（CSV 单元格 / 表格单元格用）。
+String stepsToText(List<CmdStep> steps) =>
+    steps.map((s) => s.lineText).join(' | ');
+
 /// 解析 16 进制文本 → 字节。非法返回 null。
 ///
-/// 兼容写法：`FF 55 AA`、`ff,55,aa`、`FF-55-AA`、`0xFF 0x55`、`FF55AA`。
+/// 兼容写法（**带不带空格都认**）：
+///   - 连续串：`FF55AA001D`、`ff55aa001d`
+///   - 带空格：`FF 55 AA 00 1D`
+///   - 其它分隔：`ff,55,aa`、`FF-55-AA`、`FF:55:AA`、`FF_55_AA`
+///   - 混合：`0xFF 0x55 0xAA`、`FF55 AA001D`
 Uint8List? parseHexBytes(String raw) {
   var s = raw.trim();
   if (s.isEmpty) return Uint8List(0);
@@ -181,13 +245,23 @@ Uint8List? parseHexBytes(String raw) {
   final out = <int>[];
   for (final token in s.split(' ')) {
     if (token.isEmpty) continue;
-    if (token.length > 2) return null; // 必须是 1~2 位十六进制
-    final v = int.tryParse(token, radix: 16);
-    if (v == null) return null;
-    out.add(v & 0xFF);
+    if (token.length <= 2) {
+      if (!_hexPair.hasMatch(token.padLeft(2, '0'))) return null;
+      out.add(int.parse(token, radix: 16) & 0xFF);
+      continue;
+    }
+    // 长串（如 FF55AA001D）：必须偶数位，按 2 位一组拆开
+    if (token.length.isOdd) return null;
+    for (var i = 0; i < token.length; i += 2) {
+      final pair = token.substring(i, i + 2);
+      if (!_hexPair.hasMatch(pair)) return null;
+      out.add(int.parse(pair, radix: 16) & 0xFF);
+    }
   }
   return Uint8List.fromList(out);
 }
+
+final RegExp _hexPair = RegExp(r'^[0-9a-fA-F]{2}$');
 
 /// 文本（按指定格式）→ 字节。
 Uint8List encodeText(String raw, CmdFormat format) {

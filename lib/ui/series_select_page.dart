@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../config/app_meta.dart';
 import '../series/product_series.dart';
 import 'batch_send_page.dart';
 
@@ -65,9 +66,84 @@ class SeriesSelectPage extends StatelessWidget {
                   ),
                 ],
               ),
+              const SizedBox(height: 20),
+
+              // ---- 版本号 + 更新内容（拉到最后看）----
+              const _VersionCard(),
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// 版本号 + 各版本更新内容。
+class _VersionCard extends StatelessWidget {
+  const _VersionCard();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: cs.surfaceContainerHighest.withValues(alpha: 0.4),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: cs.outlineVariant),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.info_outline, size: 16, color: cs.outline),
+              const SizedBox(width: 6),
+              Text(
+                '当前版本 v$kAppVersionName（build $kAppVersionCode）',
+                style: theme.textTheme.bodyMedium
+                    ?.copyWith(fontWeight: FontWeight.w700),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          for (final rel in kAppReleases) ...[
+            Text(
+              rel.versionLine +
+                  (rel.version == kAppVersionName ? ' · 当前' : ''),
+              style: theme.textTheme.bodySmall?.copyWith(
+                fontWeight: FontWeight.w600,
+                color: rel.version == kAppVersionName
+                    ? cs.primary
+                    : cs.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 4),
+            for (final item in rel.items)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 3),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('· ',
+                        style: TextStyle(fontSize: 12, color: cs.outline)),
+                    Expanded(
+                      child: Text(
+                        item,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          height: 1.4,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            if (rel != kAppReleases.last) const SizedBox(height: 10),
+          ],
+        ],
       ),
     );
   }
@@ -85,12 +161,14 @@ class _SeriesCard extends StatelessWidget {
     final cs = theme.colorScheme;
     final available = series.available;
     final accent = available ? cs.primary : Colors.orange.shade800;
-    final icon = switch (series.connectMode) {
-      SeriesConnectMode.snBroadcast => Icons.bluetooth_audio,
-      SeriesConnectMode.bleNamePrefix => Icons.sort_by_alpha,
-      SeriesConnectMode.bleNameExact => Icons.badge_outlined,
-      SeriesConnectMode.macExact => Icons.router_outlined,
-    };
+    final icon = series.useScanList
+        ? Icons.bluetooth_searching
+        : switch (series.connectMode) {
+            SeriesConnectMode.snBroadcast => Icons.bluetooth_audio,
+            SeriesConnectMode.bleNamePrefix => Icons.sort_by_alpha,
+            SeriesConnectMode.bleNameExact => Icons.badge_outlined,
+            SeriesConnectMode.macExact => Icons.router_outlined,
+          };
 
     return Card(
       elevation: 0,

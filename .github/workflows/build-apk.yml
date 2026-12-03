@@ -38,6 +38,21 @@ jobs:
       - name: 覆盖 Manifest（蓝牙/相机权限 + 应用名）
         run: cp ci/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
 
+      # 应用图标：ci/icon/ 里准备好 5 个尺寸就覆盖模板图标（没有就保留默认）
+      - name: 覆盖应用图标（有则生效）
+        run: |
+          set -e
+          for pair in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
+            dens="${pair%%:*}"
+            px="${pair##*:}"
+            src="ci/icon/ic_launcher_${px}.png"
+            dst="android/app/src/main/res/mipmap-${dens}/ic_launcher.png"
+            if [ -f "$src" ]; then
+              cp "$src" "$dst"
+              echo "icon -> $dst"
+            fi
+          done
+
       - name: 提升 compileSdk 至 36（新插件要求）
         run: |
           sed -i 's/flutter.compileSdkVersion/36/g' android/app/build.gradle || true

@@ -44,6 +44,7 @@ class SendResult {
     this.sentCount = 0,
     this.totalCount = 0,
     this.replies = const [],
+    this.steps = const [],
   });
 
   final bool success;
@@ -60,6 +61,9 @@ class SendResult {
   /// 每条指令对应的回包（HEX，可能为空串）。
   final List<String> replies;
 
+  /// 每条指令的「发什么 / 收什么 / 是否通过」明细（数据记录用）。
+  final List<CmdStep> steps;
+
   static SendResult fail(
     String msg, {
     int durationMs = 0,
@@ -67,6 +71,7 @@ class SendResult {
     int sentCount = 0,
     int totalCount = 0,
     List<String> replies = const [],
+    List<CmdStep> steps = const [],
   }) =>
       SendResult(
         success: false,
@@ -76,6 +81,7 @@ class SendResult {
         sentCount: sentCount,
         totalCount: totalCount,
         replies: replies,
+        steps: steps,
       );
 }
 
@@ -149,6 +155,9 @@ class DeviceSender {
   /// 每步回包（HEX，给记录表）。
   final List<String> _replies = [];
 
+  /// 每条指令的收发明细（给数据记录 / CSV）。
+  final List<CmdStep> _steps = [];
+
   SendProgressListener? _listener;
   String _mac = '';
 
@@ -164,6 +173,7 @@ class DeviceSender {
     _failReason = null;
     _mac = '';
     _replies.clear();
+    _steps.clear();
     _rxBuffer.clear();
     _completer = Completer<SendResult>();
 
@@ -282,6 +292,7 @@ class DeviceSender {
             sentCount: i,
             totalCount: total,
             replies: List<String>.from(_replies),
+            steps: List<CmdStep>.from(_steps),
           ));
         }
         _log('✅ 第 ${i + 1}/$total 条通过');
@@ -299,6 +310,7 @@ class DeviceSender {
         sentCount: total,
         totalCount: total,
         replies: List<String>.from(_replies),
+        steps: List<CmdStep>.from(_steps),
       ));
     } catch (e) {
       return _finish(SendResult.fail(
@@ -533,17 +545,38 @@ class DeviceSender {
 
   Future<bool> _sendOne(SendCommand cmd, int index) async {
     final bytes = cmd.sendBytes;
+    final sendHex = spacedHex(bytes);
     _rxBuffer.clear();
     _replies.add('');
-    _log('📨 下发第 ${index + 1} 条: ${spacedHex(bytes)}');
+    _steps.add(CmdStep(
+      index: index,
+      sendHex: sendHex,
+      replyHex: '',
+      ok: false,
+    ));
+    _log('📨 下发第 ${index + 1} 条: $sendHex');
 
     final sent = await _writeBytes(bytes);
     if (!sent) {
       _failReason = '第 ${index + 1} 条：写入特征失败（设备可能已断开）';
+      _steps[index] = CmdStep(
+        index: index,
+        sendHex: sendHex,
+        replyHex: '',
+        ok: false,
+        note: '写入失败',
+      );
       return false;
     }
     if (!cmd.needReply) {
       _replies[index] = '';
+      _steps[index] = CmdStep(
+        index: index,
+        sendHex: sendHex,
+        replyHex: '',
+        ok: true,
+        note: '未校验',
+      );
       return true;
     }
 
@@ -559,11 +592,21 @@ class DeviceSender {
         Duration(milliseconds: cmd.timeoutMs),
         onTimeout: () => false,
       );
-      _replies[index] = spacedHex(_rxBuffer);
+      final replyHex = spacedHex(_rxBuffer);
+      _replies[index] = replyHex;
       if (!ok) {
         _failReason ??= '第 ${index + 1} 条：${cmd.timeoutMs}ms 内没有收到匹配的回包'
-            '${_rxBuffer.isEmpty ? '' : '（收到 ${spacedHex(_rxBuffer)}）'}';
+            '${_rxBuffer.isEmpty ? '' : '（收到 $replyHex）'}';
       }
+      _steps[index] = CmdStep(
+        index: index,
+        sendHex: sendHex,
+        replyHex: replyHex,
+        ok: ok,
+        note: ok
+            ? ''
+            : (_rxBuffer.isEmpty ? '超时无回包' : '回包不匹配'),
+      );
       return ok;
     } finally {
       _waiter = null;
@@ -627,6 +670,7 @@ class DeviceSender {
       sentCount: result.sentCount,
       totalCount: result.totalCount,
       replies: result.replies.isEmpty ? List<String>.from(_replies) : result.replies,
+      steps: result.steps.isEmpty ? List<CmdStep>.from(_steps) : result.steps,
     );
 
     if (_completer != null && !_completer!.isCompleted) {

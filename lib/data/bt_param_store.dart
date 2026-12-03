@@ -82,6 +82,38 @@ class BtParamStore extends ChangeNotifier {
   String _notifyUuid = kDefaultNotifyUuid;
   final List<SendCommand> _commands = [SendCommand()];
 
+  // ---- 通用系列（扫描勾选式）的配置，同样按系列隔离持久化 ----
+  String _genericName = '';
+  int _genericMinRssi = -60;
+  int _genericMaxCount = 10;
+  bool _voiceEnabled = true;
+
+  /// 通用系列：蓝牙名称过滤（包含匹配，空 = 不过滤）。
+  String get genericName => _genericName;
+
+  /// 通用系列：信号强度下限（dBm）。
+  int get genericMinRssi => _genericMinRssi;
+
+  /// 通用系列：一次最多勾选/下发的台数。
+  int get genericMaxCount => _genericMaxCount;
+
+  /// 结果语音播报开关。
+  bool get voiceEnabled => _voiceEnabled;
+
+  set genericName(String v) => _setField(() => _genericName = v.trim());
+
+  set genericMinRssi(int v) => _setField(() => _genericMinRssi = v);
+
+  set genericMaxCount(int v) => _setField(() => _genericMaxCount = v);
+
+  set voiceEnabled(bool v) => _setField(() => _voiceEnabled = v);
+
+  /// 通用系列名称过滤逐字编辑用：只更新值 + 延迟存盘，不通知重建。
+  void setGenericNameSilently(String v) {
+    _genericName = v.trim();
+    scheduleSave();
+  }
+
   String get serviceUuid => _serviceUuid;
   String get writeUuid => _writeUuid;
   String get notifyUuid => _notifyUuid;
@@ -173,10 +205,10 @@ class BtParamStore extends ChangeNotifier {
 
   /// 校验整套参数。返回 null = 可以开始下发，否则返回中文原因。
   String? validateAll() {
-    if (_serviceUuid.trim().isEmpty) return '请填写服务 UUID（第 1 行）';
-    if (_writeUuid.trim().isEmpty) return '请填写发送目标特征 UUID（第 2 行）';
+    if (_serviceUuid.trim().isEmpty) return '请填写服务 UUID';
+    if (_writeUuid.trim().isEmpty) return '请填写发送特征 UUID';
     if (needNotify && _notifyUuid.trim().isEmpty) {
-      return '有指令勾选了回包校验，必须填写通知特征 UUID（第 3 行）';
+      return '有指令勾选了回包校验，必须填写通知特征 UUID';
     }
     if (_commands.isEmpty) return '至少要有一条指令';
     for (var i = 0; i < _commands.length; i++) {
@@ -421,6 +453,12 @@ class BtParamStore extends ChangeNotifier {
               (data['serviceUuid'] ?? _serviceUuid).toString().trim();
           _writeUuid = (data['writeUuid'] ?? _writeUuid).toString().trim();
           _notifyUuid = (data['notifyUuid'] ?? _notifyUuid).toString().trim();
+          _genericName = (data['genericName'] ?? _genericName).toString();
+          _genericMinRssi =
+              (data['genericMinRssi'] as num?)?.toInt() ?? _genericMinRssi;
+          _genericMaxCount =
+              (data['genericMaxCount'] as num?)?.toInt() ?? _genericMaxCount;
+          _voiceEnabled = data['voiceEnabled'] as bool? ?? _voiceEnabled;
           final list = data['commands'];
           if (list is List && list.isNotEmpty) {
             _commands
@@ -454,6 +492,10 @@ class BtParamStore extends ChangeNotifier {
           'serviceUuid': _serviceUuid,
           'writeUuid': _writeUuid,
           'notifyUuid': _notifyUuid,
+          'genericName': _genericName,
+          'genericMinRssi': _genericMinRssi,
+          'genericMaxCount': _genericMaxCount,
+          'voiceEnabled': _voiceEnabled,
           'commands': _commands.map((c) => c.toJson()).toList(),
         }),
         flush: true,

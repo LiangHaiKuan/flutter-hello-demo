@@ -127,53 +127,36 @@ class _BtParamCardState extends State<BtParamCard> {
                 ),
                 const SizedBox(height: 12),
 
-                // ---------------- 1~3 行：三个 UUID ----------------
+                // ---------------- 1~3 行：三个 UUID（只留图标 + 输入框）----------------
                 _UuidField(
-                  label: '第1行 · 服务 UUID（完整）',
+                  label: '服务 UUID',
                   hint: '6e400001-b5a3-f393-e0a9-e50e24dcca9e 或短码 FFF0',
                   controller: _svcCtl,
                   onChanged: _store.setServiceUuidSilently,
                   icon: Icons.hub_outlined,
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 8),
                 _UuidField(
-                  label: '第2行 · 发送目标特征 UUID',
+                  label: '发送特征 UUID',
                   hint: '6e400002-b5a3-f393-e0a9-e50e24dcca9e',
                   controller: _writeCtl,
                   onChanged: _store.setWriteUuidSilently,
                   icon: Icons.arrow_upward,
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 8),
                 _UuidField(
-                  label: '第3行 · 通知特征 UUID（校验回包用）',
+                  label: '通知特征 UUID',
                   hint: '6e400003-b5a3-f393-e0a9-e50e24dcca9e',
                   controller: _ntfCtl,
                   onChanged: _store.setNotifyUuidSilently,
                   icon: Icons.arrow_downward,
                 ),
 
-                const SizedBox(height: 14),
+                const SizedBox(height: 12),
                 Divider(height: 1, color: cs.outlineVariant),
                 const SizedBox(height: 12),
 
-                // ---------------- 4 行：指令容器 ----------------
-                Row(
-                  children: [
-                    Icon(Icons.playlist_play, size: 18, color: cs.primary),
-                    const SizedBox(width: 6),
-                    Text('第4行 · 指令容器（${commands.length} 条，按顺序下发）',
-                        style: theme.textTheme.labelLarge
-                            ?.copyWith(fontWeight: FontWeight.w600)),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  '每条：下发 → 可选回包校验 → 等下一条延时 → 下一条；'
-                  '全部通过就断开，连下一台',
-                  style: theme.textTheme.bodySmall?.copyWith(color: cs.outline),
-                ),
-                const SizedBox(height: 8),
-
+                // ---------------- 4 行：指令容器（不写说明文字，直接列指令）----------------
                 if (_expanded)
                   for (var i = 0; i < commands.length; i++)
                     Padding(
@@ -222,22 +205,7 @@ class _BtParamCardState extends State<BtParamCard> {
                 Divider(height: 1, color: cs.outlineVariant),
                 const SizedBox(height: 12),
 
-                // ---------------- 6 行：二维码 ----------------
-                Row(
-                  children: [
-                    Icon(Icons.qr_code_2, size: 18, color: cs.primary),
-                    const SizedBox(width: 6),
-                    Text('第6行 · 配置二维码',
-                        style: theme.textTheme.labelLarge
-                            ?.copyWith(fontWeight: FontWeight.w600)),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  '参数反反复复填很麻烦：生成二维码，另一台手机扫一下就能用',
-                  style: theme.textTheme.bodySmall?.copyWith(color: cs.outline),
-                ),
-                const SizedBox(height: 8),
+                // ---------------- 6 行：二维码（不写说明文字，只留两个按钮）----------------
                 Wrap(
                   spacing: 8,
                   runSpacing: 8,
@@ -281,6 +249,8 @@ class _BtParamCardState extends State<BtParamCard> {
 
 // -------------------- UUID 输入行 --------------------
 
+/// 一行 UUID 输入：不写「第 X 行」之类的说明文字，
+/// 只在输入框内用灰色 label + 图标标识，界面更紧凑。
 class _UuidField extends StatelessWidget {
   const _UuidField({
     required this.label,
@@ -298,50 +268,41 @@ class _UuidField extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final cs = theme.colorScheme;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Icon(icon, size: 14, color: cs.outline),
-            const SizedBox(width: 4),
-            Text(label,
-                style: theme.textTheme.bodySmall
-                    ?.copyWith(fontWeight: FontWeight.w600)),
-          ],
-        ),
-        const SizedBox(height: 4),
-        TextField(
-          controller: controller,
-          onChanged: onChanged,
-          autocorrect: false,
-          enableSuggestions: false,
-          style: const TextStyle(fontFamily: 'monospace', fontSize: 13.5),
-          inputFormatters: [
-            FilteringTextInputFormatter.allow(RegExp(r'[0-9a-fA-F\-]')),
-          ],
-          decoration: InputDecoration(
-            isDense: true,
-            hintText: hint,
-            hintStyle: TextStyle(fontSize: 12, color: cs.outline),
-            contentPadding:
-                const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(10),
-            ),
-            suffixIcon: IconButton(
-              tooltip: '清空',
-              icon: const Icon(Icons.clear, size: 16),
-              onPressed: () {
-                controller.clear();
-                onChanged('');
-              },
-            ),
-          ),
-        ),
+    final cs = Theme.of(context).colorScheme;
+    return TextField(
+      controller: controller,
+      onChanged: onChanged,
+      autocorrect: false,
+      enableSuggestions: false,
+      style: const TextStyle(fontFamily: 'monospace', fontSize: 13.5),
+      inputFormatters: [
+        FilteringTextInputFormatter.allow(RegExp(r'[0-9a-fA-F\-]')),
       ],
+      decoration: InputDecoration(
+        isDense: true,
+        labelText: label,
+        labelStyle: TextStyle(fontSize: 13, color: cs.outline),
+        floatingLabelStyle: TextStyle(fontSize: 12, color: cs.primary),
+        hintText: hint,
+        hintStyle: TextStyle(fontSize: 12, color: cs.outline),
+        prefixIcon: Icon(icon, size: 18, color: cs.outline),
+        prefixIconConstraints:
+            const BoxConstraints(minWidth: 34, minHeight: 34),
+        contentPadding:
+            const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(10),
+        ),
+        suffixIcon: IconButton(
+          tooltip: '清空',
+          visualDensity: VisualDensity.compact,
+          icon: const Icon(Icons.clear, size: 16),
+          onPressed: () {
+            controller.clear();
+            onChanged('');
+          },
+        ),
+      ),
     );
   }
 }
@@ -466,7 +427,7 @@ class _CommandEditorState extends State<_CommandEditor> {
               context,
               label: '① 下发指令',
               hint: _c.format == CmdFormat.hex
-                  ? 'FF 55 AA 02 90 01 00'
+                  ? 'FF55AA001D 或 FF 55 AA 00 1D'
                   : 'AT+VER?',
             ),
           ),

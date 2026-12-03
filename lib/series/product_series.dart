@@ -47,6 +47,7 @@ class ProductSeries {
     this.filterReady = true,
     this.pageTitle,
     this.defaultSmPrefix = '',
+    this.useScanList = false,
   });
 
   /// 系列标识（数据目录名、日志前缀等使用，**勿用中文**）。
@@ -72,6 +73,13 @@ class ProductSeries {
 
   /// 记录/黑白名单用的 SM 码前缀（仅 [SeriesConnectMode.bleNamePrefix] 有意义）。
   final String defaultSmPrefix;
+
+  /// 工作页是否用「扫描勾选式」而不是「扫码输入式」。
+  ///
+  /// true（通用系列）：① 升级配置 ② 蓝牙列表 ③ 数据记录 ④ 蓝牙参数
+  ///   —— 没有 SM 码，靠蓝牙名称 + 信号强度圈定设备，勾选后一键下发；
+  /// false（有码系列）：① 扫码输入 ② 数据记录 ③ 蓝牙参数
+  final bool useScanList;
 
   /// 选择页上的状态标签。
   String get statusLabel => filterReady ? '可用' : '占坑';
@@ -129,18 +137,19 @@ const List<ProductSeries> kProductSeriesList = <ProductSeries>[
     connectMode: SeriesConnectMode.bleNameExact,
   ),
   ProductSeries(
-    id: 'R4_7',
-    displayName: 'R4-7 系列',
-    pageTitle: 'R4-7系列批量下发指令',
-    description: 'R4-7 · 按蓝牙名称原样连接（如 WeCom Note）',
-    connectMode: SeriesConnectMode.bleNameExact,
-  ),
-  ProductSeries(
     id: 'GENERIC',
     displayName: '通用系列',
     pageTitle: '通用系列批量下发指令',
-    description: '已知设备 MAC 时用这个：扫码输入 MAC，跳过扫描直接连',
+    description: '没有 SM 码的设备：扫描 → 按名称/信号圈定 → 勾选后一键下发',
     connectMode: SeriesConnectMode.macExact,
+    useScanList: true,
+  ),
+  ProductSeries(
+    id: 'R4_7',
+    displayName: 'R4-7 系列',
+    description: '连接策略待适配（界面可用，参数可配，暂不能开始）',
+    connectMode: SeriesConnectMode.bleNameExact,
+    filterReady: false,
   ),
   ProductSeries(
     id: 'R4_5',

@@ -14,6 +14,8 @@
 /// ═══════════════════════════════════════════════════════════════════
 library;
 
+import 'command_plan.dart';
+
 /// 一列的定义（标题 + 表格宽度 + 取值函数）。
 class SendColumnDef {
   const SendColumnDef({
@@ -48,7 +50,8 @@ class SendRecord {
     required this.durationMs,
     this.replyHex = '',
     this.mac = '',
-  });
+    List<CmdStep>? steps,
+  }) : steps = steps ?? <CmdStep>[];
 
   /// 设备标识（SM 码 / 蓝牙名 / MAC，与扫码输入一致）。
   final String target;
@@ -73,6 +76,12 @@ class SendRecord {
   /// 实际连接的 MAC（BLE 层地址）。
   final String mac;
 
+  /// 每条指令的「发了什么 / 收到什么 / 是否通过」，顺序即下发顺序。
+  final List<CmdStep> steps;
+
+  /// 指令明细的可读文本（表格 + CSV 共用）。
+  String get stepsText => stepsToText(steps);
+
   String get resultText => success ? '成功' : '失败';
 
   Map<String, dynamic> toJson() => {
@@ -85,6 +94,7 @@ class SendRecord {
         'durationMs': durationMs,
         'replyHex': replyHex,
         'mac': mac,
+        'steps': steps.map((s) => s.toJson()).toList(),
       };
 
   static SendRecord fromJson(Map<String, dynamic> j) => SendRecord(
@@ -97,6 +107,10 @@ class SendRecord {
         durationMs: (j['durationMs'] as num?)?.toInt() ?? 0,
         replyHex: (j['replyHex'] ?? '').toString(),
         mac: (j['mac'] ?? '').toString(),
+        steps: ((j['steps'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => CmdStep.fromJson(e.cast<String, dynamic>()))
+            .toList(),
       );
 }
 
@@ -142,9 +156,10 @@ class SendRecordSchema {
   final String id;
   final List<SendColumnDef> columns;
 
-  static SendRecordSchema get current => v1;
+  static SendRecordSchema get current => v2;
 
   /// v1：目标 / 结果 / 失败原因 / 指令数 / 耗时 / 完成时间 / 回包 / MAC。
+  /// **老版本，只读兼容**（历史表按它导出）。
   static final SendRecordSchema v1 = SendRecordSchema(
     id: 'BLSEND-V1',
     columns: [
@@ -189,6 +204,61 @@ class SendRecordSchema {
         label: '回包HEX',
         width: 260,
         value: (r) => r.replyHex,
+      ),
+      SendColumnDef(
+        key: 'mac',
+        label: 'MAC',
+        width: 140,
+        value: (r) => r.mac,
+      ),
+    ],
+  );
+
+  /// v2：v1 + 「指令明细」列（每条指令发了什么、收到什么、是否通过）。
+  static final SendRecordSchema v2 = SendRecordSchema(
+    id: 'BLSEND-V2',
+    columns: [
+      SendColumnDef(
+        key: 'target',
+        label: '设备标识',
+        width: 170,
+        value: (r) => r.target,
+      ),
+      SendColumnDef(
+        key: 'result',
+        label: '结果',
+        width: 70,
+        value: (r) => r.resultText,
+      ),
+      SendColumnDef(
+        key: 'reason',
+        label: '失败原因',
+        width: 240,
+        value: (r) => r.reason,
+      ),
+      SendColumnDef(
+        key: 'cmds',
+        label: '指令(成功/总)',
+        width: 100,
+        value: (r) => '${r.sentCount}/${r.totalCount}',
+      ),
+      SendColumnDef(
+        key: 'steps',
+        label: '指令明细(发→收)',
+        width: 420,
+        value: (r) => r.stepsText,
+      ),
+      SendColumnDef(
+        key: 'duration',
+        label: '耗时(s)',
+        width: 80,
+        value: (r) => (r.durationMs / 1000).toStringAsFixed(1),
+      ),
+      SendColumnDef(
+        key: 'time',
+        label: '完成时间',
+        width: 150,
+        value: (r) => r.timeText,
       ),
       SendColumnDef(
         key: 'mac',

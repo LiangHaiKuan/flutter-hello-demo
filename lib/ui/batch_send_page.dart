@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../ble/ble_permissions.dart';
 import '../ble/device_sender.dart';
+import '../ble/generic_scanner.dart';
 import '../ble/t11_naming.dart';
 import '../config/app_constants.dart';
 import '../data/bt_param_store.dart';
@@ -10,8 +12,11 @@ import '../data/send_record_store.dart';
 import '../queue/send_queue_controller.dart';
 import '../series/product_series.dart';
 import '../util/voice_announcer.dart';
+import 'admin_dialogs.dart';
 import 'bt_param_card.dart';
 import 'camera_scan_page.dart';
+import 'generic_config_card.dart';
+import 'generic_device_list_card.dart';
 import 'record_table_card.dart';
 import 'send_progress_page.dart';
 
@@ -69,7 +74,11 @@ TargetScanResult parseScannedTargets(String raw, int maxCount) {
   );
 }
 
-/// 某个系列的工作页：① 扫码输入 ② 数据记录 ③ 蓝牙参数。
+/// 某个系列的工作页。
+///
+/// 两种形态，由 [ProductSeries.useScanList] 决定：
+/// - 有码系列：① 扫码输入 ② 数据记录 ③ 蓝牙参数
+/// - 通用系列：① 升级配置 ② 蓝牙列表 ③ 数据记录 ④ 蓝牙参数
 class BatchSendPage extends StatefulWidget {
   const BatchSendPage({super.key, required this.series});
 
@@ -84,6 +93,7 @@ class _BatchSendPageState extends State<BatchSendPage> {
   final SendQueueController _queue = SendQueueController();
   final ScrollController _scroll = ScrollController();
 
+  /// 扫码输入式（有码系列）的设备上限。
   int _maxDeviceCount = kMaxDeviceCount;
 
   late final SendRecordStore _records =
@@ -92,20 +102,43 @@ class _BatchSendPageState extends State<BatchSendPage> {
   late final ScanInputStore _scanInput =
       ScanInputStore(seriesId: widget.series.id);
 
-  /// 语音播报开关（每台结束播报成功/失败）。
-  static const bool _voiceEnabled = true;
+  // ---- 通用系列（扫描勾选式）----
+  final TextEditingController _nameCtl = TextEditingController();
+  GenericScanner? _scanner;
+
+  /// 已勾选的设备（MAC → 快照）。用快照而不是引用列表里的对象，
+  /// 设备暂时消失在扫描结果里也不会丢掉用户的选择。
+  final Map<String, GenericDevice> _selected = {};
+  final Set<String> _testing = <String>{};
+
+  bool get _scanList => widget.series.useScanList;
+
+  GenericScanner get _sc => _scanner!;
 
   @override
   void initState() {
     super.initState();
     _records.load();
-    _bt.load();
     _scanInput.load();
+    if (_scanList) {
+      _scanner = GenericScanner();
+    }
+    _bt.load().then((_) {
+      if (!mounted) return;
+      _nameCtl.text = _bt.genericName;
+      _scanner?.setFilter(
+        nameContains: _bt.genericName,
+        rssiFloor: _bt.genericMinRssi,
+      );
+      setState(() {});
+    });
   }
 
   @override
   void dispose() {
     _snCtl.dispose();
+    _nameCtl.dispose();
+    _scanner?.dispose();
     _queue.dispose();
     _records.dispose();
     _bt.dispose();
@@ -116,7 +149,7 @@ class _BatchSendPageState extends State<BatchSendPage> {
 
   TargetScanResult get _scan => parseScannedTargets(_snCtl.text, _maxDeviceCount);
 
-  // -------------------- 扫码输入相关 --------------------
+  // -------------------- 扫码输入式：预览 / 清空 / 相机 --------------------
 
   Future<void> _previewScan() async {
     final scan = _scan;
@@ -216,56 +249,116 @@ class _BatchSendPageState extends State<BatchSendPage> {
     _toast('📷 已推送 ${codes.length} 个到扫码输入框');
   }
 
-  Future<void> _adjustMaxCount() async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('调整设备数量上限'),
-        content: Text('当前上限：$_maxDeviceCount 台。\n确定要调整吗？'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('调整'),
-          ),
-        ],
-      ),
-    );
-    if (ok != true || !mounted) return;
+  // -------------------- 调整上限（两种形态共用）--------------------
 
-    final ctl = TextEditingController(text: _maxDeviceCount.toString());
-    final newMax = await showDialog<int>(
+  Future<void> _adjustMaxCount() async {
+    final current = _scanList ? _bt.genericMaxCount : _maxDeviceCount;
+    final selectedCount = _scanList ? _selected.length : 0;
+
+    final ok = await showRcConfirm(
+      context,
+      title: '调整设备数量上限',
+      content: '当前上限：$current 台。\n确定要调整吗？',
+    );
+    if (!ok || !mounted) return;
+
+    final newMax = await showMaxCountDialog(
+      context,
+      currentMax: current,
+      minAllowed: selectedCount < 1 ? 1 : selectedCount,
+      minAllowedHint: '不能小于已勾选的 $selectedCount 台',
+    );
+    if (newMax == null || !mounted) return;
+
+    if (_scanList) {
+      _bt.genericMaxCount = newMax;
+    } else {
+      setState(() => _maxDeviceCount = newMax);
+    }
+    _toast('上限已调整为 $newMax 台');
+  }
+
+  // -------------------- 通用系列：扫描 / 勾选 / 测试 --------------------
+
+  void _onNameChanged(String value) {
+    _bt.setGenericNameSilently(value);
+    _sc.setFilter(nameContains: value);
+  }
+
+  void _onRssiChanged(int value) {
+    _bt.genericMinRssi = value;
+    _sc.setFilter(rssiFloor: value);
+  }
+
+  Future<void> _startScan() async {
+    final err = await BlePermissions.ensureAllGranted();
+    if (err != null) {
+      if (mounted) _toast(err);
+      return;
+    }
+    if (!mounted) return;
+    _sc.setFilter(
+      nameContains: _nameCtl.text,
+      rssiFloor: _bt.genericMinRssi,
+    );
+    // 扫描期间保持常亮，避免息屏断蓝牙
+    WakelockPlus.enable();
+    await _sc.start();
+  }
+
+  Future<void> _stopScan() async {
+    await _sc.stop();
+    WakelockPlus.disable();
+  }
+
+  void _toggleDevice(GenericDevice d, bool checked) {
+    if (!checked) {
+      setState(() => _selected.remove(d.mac));
+      return;
+    }
+    final maxCount = _bt.genericMaxCount;
+    if (_selected.length >= maxCount) {
+      _showLimitDialog(maxCount);
+      return;
+    }
+    setState(() => _selected[d.mac] = d);
+  }
+
+  Future<void> _showLimitDialog(int maxCount) async {
+    await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('新的上限（台）'),
-        content: TextField(
-          controller: ctl,
-          keyboardType: TextInputType.number,
-          autofocus: true,
-          decoration: const InputDecoration(
-            helperText: '建议 5~20，太多会影响节拍',
-          ),
+        title: Row(children: [
+          Icon(Icons.info_outline, size: 22, color: Colors.orange.shade800),
+          const SizedBox(width: 8),
+          const Text('已达勾选上限'),
+        ]),
+        content: Text(
+          '最多只能勾选 $maxCount 台。\n\n'
+          '需要多下几台？先取消勾选几台，'
+          '或者到「升级配置」里点「调整上限」。',
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () =>
-                Navigator.of(ctx).pop(int.tryParse(ctl.text.trim())),
-            child: const Text('确定'),
+            child: const Text('知道了'),
           ),
         ],
       ),
     );
-    ctl.dispose();
-    if (newMax == null || newMax == _maxDeviceCount || !mounted) return;
-    setState(() => _maxDeviceCount = newMax < 1 ? 1 : (newMax > 200 ? 200 : newMax));
-    _toast('上限已调整为 $_maxDeviceCount 台');
+  }
+
+  Future<void> _testDevice(GenericDevice d) async {
+    if (_testing.contains(d.mac)) return;
+    setState(() => _testing.add(d.mac));
+    final err = await _sc.testConnect(d.mac);
+    if (!mounted) return;
+    setState(() => _testing.remove(d.mac));
+    if (err == null) {
+      _toast('已连接「${d.displayName}」并断开，请确认哪台设备有反应');
+    } else {
+      _toast(err);
+    }
   }
 
   // -------------------- 开始下发 --------------------
@@ -323,10 +416,11 @@ class _BatchSendPageState extends State<BatchSendPage> {
   }
 
   Future<void> _startQueue() async {
-    if (!widget.series.filterReady) {
-      _toast('${widget.series.displayName} 的连接策略还没适配，暂不能下发');
+    if (_scanList) {
+      await _startScanListQueue();
       return;
     }
+
     final scan = _scan;
     if (scan.accepted.isEmpty) {
       _toast('请扫码输入至少一台设备（一行一台）');
@@ -336,23 +430,7 @@ class _BatchSendPageState extends State<BatchSendPage> {
     // ---- 参数必须完全合法才允许进入下发 ----
     final paramErr = _bt.validateAll();
     if (paramErr != null) {
-      await showDialog<void>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Row(children: [
-            Icon(Icons.error_outline, size: 22, color: Colors.red),
-            SizedBox(width: 8),
-            Text('蓝牙参数有误'),
-          ]),
-          content: Text('$paramErr\n\n请到 ③ 蓝牙参数里改好再开始。'),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('知道了'),
-            ),
-          ],
-        ),
-      );
+      await _showParamError(paramErr);
       return;
     }
 
@@ -393,7 +471,56 @@ class _BatchSendPageState extends State<BatchSendPage> {
       if (ok != true || !mounted) return;
     }
 
-    // 权限
+    await _launchQueue(targets, widget.series.connectMode);
+  }
+
+  /// 通用系列：把勾选的设备（MAC）交给队列。
+  Future<void> _startScanListQueue() async {
+    if (_selected.isEmpty) {
+      _toast('请先勾选要下发的设备');
+      return;
+    }
+    final paramErr = _bt.validateAll();
+    if (paramErr != null) {
+      await _showParamError(paramErr);
+      return;
+    }
+
+    // 扫描会干扰连接，下发前先停掉
+    await _stopScan();
+    if (!mounted) return;
+
+    final targets = _selected.values
+        .map((d) => (target: d.mac, recordId: d.mac))
+        .toList(growable: false);
+    await _launchQueue(targets, SeriesConnectMode.macExact);
+  }
+
+  Future<void> _showParamError(String paramErr) async {
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Row(children: [
+          Icon(Icons.error_outline, size: 22, color: Colors.red),
+          SizedBox(width: 8),
+          Text('蓝牙参数有误'),
+        ]),
+        content: Text('$paramErr\n\n请到蓝牙参数里改好再开始。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('知道了'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 权限 → 组装队列 → 建本轮记录 → 推进度页。
+  Future<void> _launchQueue(
+    List<({String target, String recordId})> targets,
+    SeriesConnectMode mode,
+  ) async {
     final err = await BlePermissions.ensureAllGranted();
     if (err != null) {
       if (mounted) _toast(err);
@@ -401,9 +528,8 @@ class _BatchSendPageState extends State<BatchSendPage> {
     }
     if (!mounted) return;
 
-    // 组装队列
     _queue.configure(
-      mode: widget.series.connectMode,
+      mode: mode,
       serviceUuid: _bt.serviceUuid,
       writeUuid: _bt.writeUuid,
       notifyUuid: _bt.notifyUuid,
@@ -430,11 +556,13 @@ class _BatchSendPageState extends State<BatchSendPage> {
         durationMs: result.durationMs,
         replyHex: reply,
         mac: result.mac,
+        steps: result.steps,
       ));
     };
 
+    final voiceOn = _bt.voiceEnabled;
     _queue.onDeviceDone = (success, isLast) {
-      if (!_voiceEnabled) return;
+      if (!voiceOn) return;
       VoiceAnnouncer.instance.announce(success ? '成功' : '失败');
       if (isLast) {
         VoiceAnnouncer.instance.announce(
@@ -443,7 +571,7 @@ class _BatchSendPageState extends State<BatchSendPage> {
         );
       }
     };
-    if (_voiceEnabled) VoiceAnnouncer.instance.warmUp();
+    if (voiceOn) VoiceAnnouncer.instance.warmUp();
 
     if (!mounted) return;
     await Navigator.of(context).push(
@@ -474,6 +602,8 @@ class _BatchSendPageState extends State<BatchSendPage> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
+    final recordLabel = _scanList ? '③' : '②';
+    final paramLabel = _scanList ? '④' : '③';
 
     return Scaffold(
       appBar: AppBar(
@@ -492,8 +622,49 @@ class _BatchSendPageState extends State<BatchSendPage> {
         controller: _scroll,
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),
         children: [
-          // ---- ① 扫码输入 ----
-          if (widget.series.filterReady)
+          // ---- ① 扫码输入 / 通用系列：① 升级配置 + ② 蓝牙列表 ----
+          if (_scanList) ...[
+            AnimatedBuilder(
+              animation: Listenable.merge([_bt, _sc]),
+              builder: (context, _) => GenericConfigCard(
+                store: _bt,
+                nameCtl: _nameCtl,
+                scanning: _sc.scanning,
+                foundCount: _sc.devices.length,
+                selectedCount: _selected.length,
+                indexLabel: '①',
+                onNameChanged: _onNameChanged,
+                onRssiChanged: _onRssiChanged,
+                onStartScan: _startScan,
+                onStopScan: _stopScan,
+                onAdjustMax: _adjustMaxCount,
+              ),
+            ),
+            const SizedBox(height: 16),
+            AnimatedBuilder(
+              animation: _sc,
+              builder: (context, _) {
+                final devices = _sc.devices;
+                if (devices.isEmpty && _selected.isEmpty) {
+                  return const SizedBox.shrink();
+                }
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 16),
+                  child: GenericDeviceListCard(
+                    devices: devices,
+                    selected: _selected,
+                    testing: _testing,
+                    maxCount: _bt.genericMaxCount,
+                    canSend: _selected.isNotEmpty,
+                    indexLabel: '②',
+                    onToggle: _toggleDevice,
+                    onTest: _testDevice,
+                    onSend: _startQueue,
+                  ),
+                );
+              },
+            ),
+          ] else if (widget.series.filterReady)
             _TargetInputCard(
               controller: _snCtl,
               maxCount: _maxDeviceCount,
@@ -506,22 +677,22 @@ class _BatchSendPageState extends State<BatchSendPage> {
             )
           else
             _PlaceholderCard(seriesName: widget.series.displayName),
-          const SizedBox(height: 16),
+          if (!_scanList) const SizedBox(height: 16),
 
-          // ---- ② 数据记录（无记录时隐藏）----
+          // ---- 数据记录（无记录时隐藏）----
           AnimatedBuilder(
             animation: _records,
             builder: (context, _) {
               if (_records.isEmpty) return const SizedBox.shrink();
               return Padding(
                 padding: const EdgeInsets.only(bottom: 16),
-                child: RecordTableCard(store: _records, indexLabel: '②'),
+                child: RecordTableCard(store: _records, indexLabel: recordLabel),
               );
             },
           ),
 
-          // ---- ③ 蓝牙参数 ----
-          BtParamCard(store: _bt, series: widget.series, indexLabel: '③'),
+          // ---- 蓝牙参数 ----
+          BtParamCard(store: _bt, series: widget.series, indexLabel: paramLabel),
           const SizedBox(height: 16),
 
           // ---- 注意事项 ----
@@ -551,10 +722,12 @@ class _BatchSendPageState extends State<BatchSendPage> {
                   '每台流程：连接 → 发现服务 → 订阅通知 → 逐条下发校验 → 主动断开 → 下一台',
                   '只要有一条指令校验不通过，这一台立即判失败并断开，不影响队列继续下一台',
                   '「超时时间」是等回包的最长时间；「下一条延时」是两条指令之间的间隔',
-                  '勾选了「成功指令」就必须填第 3 行通知特征 UUID，否则参数校验不通过',
-                  if (!widget.series.filterReady)
+                  '勾选了「成功指令」就必须填通知特征 UUID，否则参数校验不通过',
+                  if (_scanList)
+                    '通用系列没有 SM 码：靠「蓝牙名称 + 信号下限」圈定设备，勾选后才下发'
+                  else if (!widget.series.filterReady)
                     '本系列连接策略待适配：界面可配，暂不能开始下发',
-                  '成功/失败会语音播报；全部结束播「全部下发结束」',
+                  '每台结果会语音播报；全部结束播「全部下发结束」',
                 ])
                   Padding(
                     padding: const EdgeInsets.only(top: 4),
@@ -600,6 +773,19 @@ class _BatchSendPageState extends State<BatchSendPage> {
                   onPressed: null,
                 );
               }
+              if (_scanList) {
+                final n = _selected.length;
+                return FilledButton.icon(
+                  icon: const Icon(Icons.send),
+                  label: Text(n > 0 ? '开始批量下发（$n 台）' : '请先在蓝牙列表勾选设备'),
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    textStyle: const TextStyle(
+                        fontSize: 16, fontWeight: FontWeight.w600),
+                  ),
+                  onPressed: n > 0 ? _startQueue : null,
+                );
+              }
               final count = _scan.accepted.length;
               final canStart = count > 0;
               return FilledButton.icon(
@@ -624,21 +810,30 @@ class _BatchSendPageState extends State<BatchSendPage> {
       context: context,
       builder: (_) => AlertDialog(
         title: const Text('使用说明'),
-        content: const SingleChildScrollView(
+        content: SingleChildScrollView(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text('1. ① 扫码输入：扫码枪一行扫一台（自带回车），扫完点「识别预览」核对台数。'),
-              Text('2. ③ 蓝牙参数：填服务 UUID / 发送特征 / 通知特征，再配指令列表。'),
-              Text('3. 每条指令：下发 → 可选「成功指令」「失败指令」校验 → 等下一条延时 → 下一条。'),
-              Text('4. 点「开始批量下发」后逐台执行：连接 → 发现服务 → 订阅通知 → 下发校验 → 断开 → 下一台。'),
-              Text('5. 每台结果写进 ② 数据记录，可导出 CSV；成功/失败会语音播报。'),
-              SizedBox(height: 8),
-              Text('说明：'),
-              Text('• 参数不合法（UUID 没填、指令为空、勾了校验却留空文本）不允许进入下发；'),
-              Text('• 同一时刻只处理一台设备（BLE 限制）；'),
-              Text('• 每个系列各有一套参数，互不影响；换配置可用二维码分享。'),
+              if (_scanList) ...[
+                const Text('1. ① 升级配置：填蓝牙名称（留空=不过滤）、拖信号强度下限，点「开始搜索」。'),
+                const Text('2. ② 蓝牙列表：每台一行，勾选后点「一键下发」；「测试一下」会让设备连上 0.5 秒再断开，靠设备反应认人。'),
+                const Text('3. ④ 蓝牙参数：填服务 UUID / 发送特征 / 通知特征，再配指令列表。'),
+                const Text('4. 勾选台数受上限限制，超了会弹提示。'),
+                const Text('5. 每台结果写进 ③ 数据记录，可导出 CSV；成功/失败会语音播报。'),
+              ] else ...[
+                const Text('1. ① 扫码输入：扫码枪一行扫一台（自带回车），扫完点「识别预览」核对台数。'),
+                const Text('2. ③ 蓝牙参数：填服务 UUID / 发送特征 / 通知特征，再配指令列表。'),
+                const Text('3. 每条指令：下发 → 可选「成功指令」「失败指令」校验 → 等下一条延时 → 下一条。'),
+                const Text('4. 点「开始批量下发」后逐台执行：连接 → 发现服务 → 订阅通知 → 下发校验 → 断开 → 下一台。'),
+                const Text('5. 每台结果写进 ② 数据记录，可导出 CSV；成功/失败会语音播报。'),
+              ],
+              const SizedBox(height: 8),
+              const Text('说明：'),
+              const Text('• 参数不合法（UUID 没填、指令为空、勾了校验却留空文本）不允许进入下发；'),
+              const Text('• 16 进制指令带不带空格都行：FF55AA001D 与 FF 55 AA 00 1D 等效；'),
+              const Text('• 同一时刻只处理一台设备（BLE 限制）；'),
+              const Text('• 每个系列各有一套参数，互不影响；换配置可用二维码分享。'),
             ],
           ),
         ),
@@ -704,7 +899,9 @@ class _TargetInputCard extends StatelessWidget {
                   children: [
                     Icon(Icons.qr_code_scanner, size: 20, color: cs.primary),
                     const SizedBox(width: 8),
-                    Text('① 扫码输入设备', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
+                    Text('① 扫码输入设备',
+                        style: theme.textTheme.titleMedium
+                            ?.copyWith(fontWeight: FontWeight.w600)),
                     const Spacer(),
                     Container(
                       padding: const EdgeInsets.symmetric(
@@ -799,7 +996,9 @@ class _TargetInputCard extends StatelessWidget {
                     ),
                     TextButton.icon(
                       icon: Icon(
-                        isCustomMax ? Icons.lock_open_outlined : Icons.lock_outline,
+                        isCustomMax
+                            ? Icons.lock_open_outlined
+                            : Icons.lock_outline,
                         size: 18,
                       ),
                       label: Text(isCustomMax ? '上限 $maxCount（已改）' : '调整上限'),
@@ -908,7 +1107,7 @@ class _PlaceholderCard extends StatelessWidget {
                   const SizedBox(height: 6),
                   Text(
                     '$seriesName 的广播包 / 蓝牙命名规则还没适配，暂时不能扫码下发。\n'
-                    '③ 蓝牙参数可以照常配置、保存、生成二维码。',
+                    '蓝牙参数可以照常配置、保存、生成二维码。',
                     style: theme.textTheme.bodySmall?.copyWith(height: 1.5),
                   ),
                 ],
