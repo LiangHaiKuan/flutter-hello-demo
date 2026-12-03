@@ -1,6 +1,7 @@
-name: hello_demo
-description: "Flutter 云端编译闭环练习 Demo"
+name: ble_batch_send
+description: "蓝牙批量下发指令工具（多系列 · 逐台连接 · 订阅特征 · 下发校验 · 自动断开）"
 publish_to: 'none'
+
 version: 1.0.0+1
 
 environment:
@@ -10,6 +11,25 @@ dependencies:
   flutter:
     sdk: flutter
 
+  # BLE（与 Ble调试助手分支同一版本，云编译已验证）
+  flutter_blue_plus: ^1.35.2
+  # 运行时权限（蓝牙 / 定位 / 相机）
+  permission_handler: ^11.3.1
+  # 文档目录：数据记录、蓝牙参数持久化
+  path_provider: ^2.1.4
+  # 下发期间保持屏幕常亮
+  wakelock_plus: ^1.2.8
+  # CSV 导出后走系统分享
+  share_plus: ^10.1.2
+  # 相机扫码（扫设备码 / 扫配置二维码）
+  mobile_scanner: ^7.0.1
+  # 扫码提示音
+  audioplayers: ^6.1.0
+  # 结果语音播报（成功 / 失败 / 全部下发结束）
+  flutter_tts: ^4.2.5
+  # 配置二维码生成
+  qr_flutter: ^4.1.0
+
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -17,3 +37,6 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+
+  assets:
+    - assets/sounds/scan_beep.wav
