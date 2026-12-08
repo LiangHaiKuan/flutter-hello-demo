@@ -1,5 +1,5 @@
 name: hello_demo
-description: "Flutter 云端编译闭环练习 Demo"
+description: "设备工具基座：一楼选系列，房间内 扫码输入 + 蓝牙连接 + 业务区"
 publish_to: 'none'
 version: 1.0.0+1
 
@@ -10,10 +10,13 @@ dependencies:
   flutter:
     sdk: flutter
 
+  # 蓝牙（统一连接层：扫描 / 连接 / GATT 收发）
+  flutter_blue_plus: ^1.36.8
+
   # 扫码输入模块
   # 相机扫码（ML Kit 条码，离线识别）
   mobile_scanner: ^7.0.1
-  # 相机运行时权限
+  # 相机 / 蓝牙运行时权限
   permission_handler: ^12.0.1
   # 配置 / 黑白名单持久化
   path_provider: ^2.1.4

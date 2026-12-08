@@ -1,38 +1,137 @@
-# 你好Demo（Flutter 云端编译闭环练习）
+# 设备工具基座（main = 底座）
 
-一个最小可用的 Flutter 工程，用来跑通「改代码 → 云端编译 → 装手机 → 看日志」的完整闭环。
-**本机不需要安装 Flutter / Android SDK。**
+这是所有设备工具的**底座**，不打具体业务。盖楼方式：
 
-## 一、闭环流程
+```
+一楼大堂  lib/ui/series_select_page.dart
+          └─ 选系列（A4 / T11 / C3 / R4-5 / R4-7 / T15 / 通用）
+                 │
+                 ▼
+房间      lib/ui/series_workbench_page.dart   ← 每个系列进来都是这三层
+          ├─ ① 扫码输入   ← 确定的，黑箱（lib/scan_input）
+          ├─ ② 蓝牙连接   ← 确定的，统一走 lib/ble（按各系列广播规则找人）
+          └─ ③ 业务区     ← 待装修，入口在 lib/ui/series_panel_registry.dart
+```
 
-| 步骤 | 你要做什么 | 在哪做 |
+**底座只做三件确定的事：选系列、输入码、连蓝牙。**
+各系列「连上之后干什么」全部留给 ③ 号容器，装一个系列不影响别的系列。
+
+---
+
+## 一、代码地图
+
+| 目录 / 文件 | 职责 | 什么时候需要改 |
 |---|---|---|
-| 1 | 改 `lib/main.dart` 里的文字 | 本机（用记事本/VSCode 都行） |
-| 2 | 提交并推送到 GitHub | 本机 |
-| 3 | 等云端编译（约 3~8 分钟） | GitHub 网页 → Actions |
-| 4 | 下载 APK | GitHub 网页 → Actions → 本次运行 → Artifacts |
-| 5 | 装到手机上 | 把 APK 拖到 `2-安装APK.bat` 上 |
-| 6 | 看日志 | 双击 `1-查看日志.bat` |
+| `lib/series/series_profile.dart` | 系列模型：广播匹配规则、连接协议 | 需要新匹配方式时（加一个 `BleMatchRule` 子类） |
+| `lib/series/series_registry.dart` | **系列清单**（一楼展示什么） | 增删系列、改某系列的广播过滤 → 只改这里 |
+| `lib/ble/ble_scan.dart` | 扫描 + 按系列规则过滤广播包 | 基本不用改 |
+| `lib/ble/ble_link.dart` | 统一连接：连上 → 发现服务 → 建读写通道 | 基本不用改 |
+| `lib/ble/ble_permissions.dart` | 蓝牙/定位权限申请 | 基本不用改 |
+| `lib/scan_input/` | 扫码输入黑箱（相机、黑白名单、配置持久化） | 扫码规则要动时才看 |
+| `lib/ui/series_select_page.dart` | 一楼：选系列 | 换个长相时 |
+| `lib/ui/series_workbench_page.dart` | 房间：① ② ③ 三层壳子 | 加公共容器时 |
+| `lib/ui/series_panel_registry.dart` | **★ 装修入口（各系列业务）** | 每次开发业务都改这里 |
 
-## 二、手机上要开的开关
+---
 
-1. 设置 → 关于手机 → 连续点「版本号」7 次，开启开发者选项
-2. 开发者选项 → 打开「USB 调试」（有的品牌还要开「USB 安装」）
-3. 用数据线连电脑，手机上弹窗选「允许」
+## 二、加一个新系列（3 步，其它文件不用动）
 
-## 三、这个 Demo 里已经埋好的验证点
+在 `lib/series/series_registry.dart` 的 `kSeriesList` 里加一条：
 
-- 界面显示大字「欢迎使用」 → 验证 APK 能装能跑
-- 启动时打印 `=== 你好Demo 启动成功 ===` → 验证日志链路
-- 每秒打印一次 `心跳 N 次，运行中...` → 验证实时日志
-- 点按钮打印时间戳 → 验证交互日志
+```dart
+SeriesProfile(
+  id: 'X9',                              // 英文/数字，日志和记录目录用
+  displayName: 'X9 系列',
+  description: 'X9 · 扫码输入 SM 码',
+  icon: Icons.sensors,
+  accent: Color(0xFF2E7D32),
+  codeMode: SeriesCodeMode.namePrefixWithTail,  // 码怎么变成设备
+  defaultRule: NamePrefixRule('X9-'),           // 手动扫描时怎么认设备
+  smPrefix: 'C2010B',                           // SM 码前缀（归一化尾号用）
+  bleNamePrefix: 'X9-',                         // 蓝牙名前缀
+),
+```
 
-## 四、编译配置
+扫完码就能按规则找人，连上就有读写通道 —— **业务区此时还是「待装修」占位**。
 
-`.github/workflows/build-apk.yml` 已写好：推送到 `main` 分支自动编译 Debug APK 并上传。
-也可以在网页 Actions 页面点「Run workflow」手动触发。
+`codeMode` 四种：
 
-## 五、为什么用 Debug 包
+| codeMode | 含义 | 典型系列 |
+|---|---|---|
+| `noCode` | 不用码，扫描列表人工勾选 | 通用系列 |
+| `codeInBroadcast` | 码藏在广播包（manufacturerData）里 | 自营 SN 码系列 |
+| `namePrefixWithTail` | 蓝牙名 = 固定前缀 + 码的尾号 | T11（`InnAIO-`） |
+| `nameIsCode` | 蓝牙名就是码本身 | C3 工牌 |
 
-Debug 包带完整日志输出，`adb logcat` 能看到 App 里 `debugPrint/print` 的所有内容。
-正式用的时候在 workflow 里把 `--debug` 改成 `--release` 即可。
+---
+
+## 三、给某个系列装修业务区（1 步）
+
+只改 `lib/ui/series_panel_registry.dart`：
+
+```dart
+Widget? buildSeriesPanel(BuildContext context, SeriesSession session) {
+  switch (session.profile.id) {
+    case 'A4':
+      return const A4OtaPanel();     // 你自己的界面
+    default:
+      return null;                   // null = 显示「待装修」占位
+  }
+}
+```
+
+`SeriesSession` 里能拿到：
+
+| 字段 | 内容 |
+|---|---|
+| `session.profile` | 本系列档案（id / 协议参数 / 匹配规则） |
+| `session.codes` | ① 扫码输入返回的码，一行一个 |
+| `session.link` | ② 建好的蓝牙通道 |
+
+发数据 / 收数据：
+
+```dart
+// 发
+await session.link.write([0xFF, 0x55, 0xAA, 0x05, 0x93]);
+// 收（已按包吐出，拼帧自己处理）
+session.link.inbound.listen((bytes) {
+  debugPrint('收到 ${bytes.length} 字节');
+});
+// 状态
+session.link.isReady        // 通道是否可用
+session.link.statusText     // 已连接 / 未连接 …
+```
+
+连上之后走哪套 GATT 通道由 `SeriesProtocol` 决定（默认全线 NUS 串口
+`6e400001/2/3`），真有差异时改 `SeriesProfile.protocol` 即可。
+
+---
+
+## 四、当前状态（哪些是确定件、哪些是占位）
+
+| 项 | 状态 |
+|---|---|
+| 一楼选系列 | ✅ 完成 |
+| ① 扫码输入（相机 / 黑白名单 / 配置持久化） | ✅ 完成，直接可用 |
+| ② 蓝牙扫描 + 按系列广播过滤 | ✅ 完成（各系列规则见 `series_registry.dart`） |
+| ② 连接 + 服务发现 + 读写通道 | ✅ 完成（协议统一 NUS，MTU 247） |
+| ③ 业务区 | ⬜ 空占位，等一个个装 |
+
+**待补**：各系列 `defaultRule` 现在是「按蓝牙名关键字」的占位，
+抓一台真实广播包后换成更准的规则（`BroadcastContainsRule` / `BroadcastServiceRule`），
+位置都在 `series_registry.dart`，注释里标了 TODO。
+
+---
+
+## 五、编译出包（本机不用装 Flutter）
+
+推 `main` → GitHub Actions 自动跑：
+
+| 步骤 | 说明 |
+|---|---|
+| `flutter create` | 现场生成 android 工程（仓库不带 android/） |
+| `ci/inject_android.py` | 注入固定签名 + R8 + ABI 过滤（arm/arm64，去掉 x86）+ **蓝牙权限** |
+| `flutter build apk --release` | release 通用包，体积 ≈ 50MB |
+
+产物：Actions → 最新绿勾 → Artifacts → `device-base-release-apk`。
+本机想装手机看日志，用仓库里的 `1-查看日志.bat` / `2-安装APK.bat`。

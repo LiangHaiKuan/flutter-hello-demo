@@ -35,7 +35,7 @@ jobs:
         run: flutter create --platforms=android --org com.lhk --project-name hello_demo .
 
       - name: 设置 APP 显示名
-        run: sed -i 's/android:label="hello_demo"/android:label="你好Demo"/' android/app/src/main/AndroidManifest.xml
+        run: sed -i 's/android:label="hello_demo"/android:label="设备基座"/' android/app/src/main/AndroidManifest.xml
 
       - name: 提升 compileSdk 至 36（新插件要求）
         run: |
@@ -43,7 +43,7 @@ jobs:
           sed -i 's/flutter.compileSdkVersion/36/g' android/app/build.gradle.kts || true
 
       # 固定发布签名 + R8 收缩 + ABI 过滤（只留 arm / arm64，模拟器架构不要）
-      - name: 注入发布签名 / R8 收缩 / ABI 过滤
+      - name: 注入发布签名 / R8 收缩 / ABI 过滤 / 蓝牙权限
         run: python3 ci/inject_android.py --abis armeabi-v7a,arm64-v8a
 
       - name: 清掉 flutter create 生成的模板测试
@@ -63,7 +63,7 @@ jobs:
       - name: 上传符号表（还原崩溃堆栈用）
         uses: actions/upload-artifact@v4
         with:
-          name: hello-demo-symbols
+          name: device-base-symbols
           path: build/symbols/
           retention-days: 7
           if-no-files-found: ignore
@@ -93,6 +93,6 @@ jobs:
       - name: 上传 APK（可下载）
         uses: actions/upload-artifact@v4
         with:
-          name: hello-demo-release-apk
+          name: device-base-release-apk
           path: build/app/outputs/flutter-apk/app-release.apk
           retention-days: 30

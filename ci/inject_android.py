@@ -35,6 +35,26 @@ KTS = os.path.join(APP_DIR, "build.gradle.kts")
 GRADLE = os.path.join(APP_DIR, "build.gradle")
 PROGUARD_SRC = os.path.join(ROOT, "ci", "proguard-rules.pro")
 PROGUARD_DST = os.path.join(APP_DIR, "proguard-rules.pro")
+MANIFEST = os.path.join(APP_DIR, "src", "main", "AndroidManifest.xml")
+
+# 蓝牙权限：Android 12+ 走 SCAN/CONNECT（声明 neverForLocation 就不需要定位），
+# Android 11 及以下仍要 BLUETOOTH + BLUETOOTH_ADMIN + 定位，否则扫不到设备。
+BLE_MANIFEST_BLOCK = """
+    <!-- ===== 蓝牙（设备工具基座必需）===== -->
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN"
+        android:usesPermissionFlags="neverForLocation"
+        tools:targetApi="s" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"
+        tools:targetApi="s" />
+    <uses-permission android:name="android.permission.BLUETOOTH"
+        android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN"
+        android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"
+        android:maxSdkVersion="30" />
+    <uses-feature android:name="android.hardware.bluetooth_le"
+        android:required="true" />
+"""
 
 
 def fail(msg):
@@ -145,6 +165,39 @@ def inject(kts, args):
     print("注入完成 -> %s" % os.path.basename(path))
 
 
+def inject_manifest_ble():
+    """把蓝牙权限写进 AndroidManifest.xml（flutter create 生成的模板没有）。"""
+    if not os.path.isfile(MANIFEST):
+        fail("找不到 AndroidManifest.xml")
+    src = open(MANIFEST, encoding="utf-8").read()
+    if "BLUETOOTH_SCAN" in src:
+        print("蓝牙权限已存在，跳过 manifest 注入")
+        return
+    if "xmlns:tools" not in src:
+        anchor = 'xmlns:android="http://schemas.android.com/apk/res/android"'
+        if anchor not in src:
+            fail("manifest 的 xmlns:android 声明找不到，模板变了")
+        src = src.replace(
+            anchor,
+            anchor + '\n    xmlns:tools="http://schemas.android.com/tools"',
+            1,
+        )
+    if "<application" not in src:
+        fail("manifest 里没有 <application>，模板变了")
+    src = src.replace("<application", BLE_MANIFEST_BLOCK.strip("\n") + "\n\n    <application", 1)
+    open(MANIFEST, "w", encoding="utf-8", newline="\n").write(src)
+    print("已注入蓝牙权限 -> AndroidManifest.xml")
+
+
+def verify_manifest():
+    body = open(MANIFEST, encoding="utf-8").read()
+    for token in ("BLUETOOTH_SCAN", "BLUETOOTH_CONNECT",
+                  "android.hardware.bluetooth_le"):
+        if token not in body:
+            fail("manifest 校验失败，缺少：%s" % token)
+    print("manifest 校验通过：蓝牙权限齐了")
+
+
 def verify(kts, args):
     path = KTS if kts else GRADLE
     body = open(path, encoding="utf-8").read()
@@ -175,6 +228,8 @@ def main():
     p.add_argument("--key-pass", default="blebatch2026")
     p.add_argument("--abis", default="armeabi-v7a,arm64-v8a")
     p.add_argument("--no-minify", dest="minify", action="store_false")
+    p.add_argument("--no-ble", dest="ble", action="store_false",
+                   help="不注入蓝牙权限（纯离线工具用）")
     args = p.parse_args()
     args.abis = [a.strip() for a in args.abis.split(",") if a.strip()]
 
@@ -196,6 +251,9 @@ def main():
 
     inject(kts, args)
     verify(kts, args)
+    if args.ble:
+        inject_manifest_ble()
+        verify_manifest()
 
 
 if __name__ == "__main__":
