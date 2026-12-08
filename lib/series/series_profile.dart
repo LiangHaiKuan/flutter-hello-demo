@@ -272,11 +272,12 @@ class SeriesProfile {
 // 内部小工具
 // ───────────────────────────────────────────────────────────────────
 
-String _name(ScanResult result) {
-  final adv = result.advertisementData.localName;
-  if (adv.isNotEmpty) return adv;
-  return result.device.platformName;
-}
+/// 取设备名字做匹配。
+///
+/// Android 上 [BluetoothDevice.platformName] 就是广播里的设备名（系统扫描后
+/// 会缓存，比单次广播里的 localName 更稳）；不用已废弃的
+/// `advertisementData.localName`，省得跟着插件版本飘。
+String _name(ScanResult result) => result.device.platformName;
 
 List<int> _toBytes(String value) {
   final compact = value.replaceAll(RegExp(r'[\s:,-]'), '');
