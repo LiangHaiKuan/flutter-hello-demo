@@ -334,6 +334,7 @@ class _CommandEditor extends StatefulWidget {
 }
 
 class _CommandEditorState extends State<_CommandEditor> {
+  late final TextEditingController _nameCtl;
   late final TextEditingController _sendCtl;
   late final TextEditingController _okCtl;
   late final TextEditingController _ngCtl;
@@ -345,6 +346,7 @@ class _CommandEditorState extends State<_CommandEditor> {
   @override
   void initState() {
     super.initState();
+    _nameCtl = TextEditingController(text: _c.name);
     _sendCtl = TextEditingController(text: _c.text);
     _okCtl = TextEditingController(text: _c.successText);
     _ngCtl = TextEditingController(text: _c.failText);
@@ -356,6 +358,7 @@ class _CommandEditorState extends State<_CommandEditor> {
 
   @override
   void dispose() {
+    _nameCtl.dispose();
     _sendCtl.dispose();
     _okCtl.dispose();
     _ngCtl.dispose();
@@ -368,6 +371,8 @@ class _CommandEditorState extends State<_CommandEditor> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
+    // 校验提示算一次，标题行和边框共用
+    final err = _c.validate(index: widget.index);
 
     return Container(
       padding: const EdgeInsets.fromLTRB(12, 8, 8, 12),
@@ -375,7 +380,7 @@ class _CommandEditorState extends State<_CommandEditor> {
         color: cs.surfaceContainerHighest.withValues(alpha: 0.35),
         borderRadius: BorderRadius.circular(12),
         border: Border.all(
-          color: _c.validate(index: widget.index) == null
+          color: err == null
               ? cs.outlineVariant
               : Colors.orange.withValues(alpha: 0.6),
         ),
@@ -383,23 +388,57 @@ class _CommandEditorState extends State<_CommandEditor> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // ---- 标题行 ----
+          // ---- 标题行：指令序号 ｜ 名称（可选）｜ 删除 ----
           Row(
             children: [
               Text('指令 ${widget.index + 1}',
                   style: theme.textTheme.labelLarge
                       ?.copyWith(fontWeight: FontWeight.w700)),
-              const SizedBox(width: 6),
-              if (_c.validate(index: widget.index) != null)
-                Expanded(
-                  child: Text(
-                    _c.validate(index: widget.index)!,
-                    style: const TextStyle(fontSize: 11, color: Colors.orange),
-                    overflow: TextOverflow.ellipsis,
+              const SizedBox(width: 8),
+              Expanded(
+                child: SizedBox(
+                  height: 36,
+                  child: TextField(
+                    controller: _nameCtl,
+                    onChanged: (v) {
+                      // 只有「空 ↔ 非空」变化才重建（为了显示/隐藏清空按钮）。
+                      // 逐字重建会打断中文输入法的拼音组合，所以别每次都 setState。
+                      final wasEmpty = _c.name.isEmpty;
+                      _c.name = v;
+                      widget.onChanged();
+                      if (wasEmpty != v.isEmpty) setState(() {});
+                    },
+                    textInputAction: TextInputAction.done,
+                    style: TextStyle(fontSize: 13, color: cs.onSurface),
+                    decoration: InputDecoration(
+                      isDense: true,
+                      hintText: '名称（可选，如 开机 / 读版本）',
+                      hintStyle: TextStyle(fontSize: 11.5, color: cs.outline),
+                      contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 9),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      suffixIconConstraints: const BoxConstraints(
+                          minWidth: 28, minHeight: 28, maxHeight: 32),
+                      suffixIcon: _c.name.isEmpty
+                          ? null
+                          : IconButton(
+                              tooltip: '清空名称',
+                              padding: EdgeInsets.zero,
+                              visualDensity: VisualDensity.compact,
+                              icon: const Icon(Icons.clear, size: 14),
+                              onPressed: () {
+                                _nameCtl.clear();
+                                _c.name = '';
+                                widget.onChanged();
+                                setState(() {});
+                              },
+                            ),
+                    ),
                   ),
-                )
-              else
-                const Spacer(),
+                ),
+              ),
               IconButton(
                 visualDensity: VisualDensity.compact,
                 tooltip: widget.canDelete ? '删除这条指令' : '至少要保留一条',
@@ -410,7 +449,26 @@ class _CommandEditorState extends State<_CommandEditor> {
               ),
             ],
           ),
-          const SizedBox(height: 2),
+          if (err != null)
+            Padding(
+              padding: const EdgeInsets.only(left: 2, right: 4, top: 2),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Icon(Icons.error_outline,
+                      size: 13, color: Colors.orange),
+                  const SizedBox(width: 4),
+                  Expanded(
+                    child: Text(
+                      err,
+                      style: const TextStyle(
+                          fontSize: 11, color: Colors.orange),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          const SizedBox(height: 4),
 
           // ---- 第1行：下发指令 ----
           TextField(

@@ -28,9 +28,22 @@ import 'command_plan.dart';
 /// CMD=hex|FF55AA02900100|1|01|0||100|100
 /// CMD=ascii|AT+VER?|1|OK|1|ERROR|100|100
 /// ```
-/// CMD 段固定 8 个字段：
+/// CMD 段字段：
 /// 1 格式(hex/ascii) 2 下发指令 3 是否校验成功(1/0) 4 成功指令
 /// 5 是否校验失败(1/0) 6 失败指令 7 超时ms 8 下一条延时ms
+/// 9 指令名称（**可选**，可为空；没有这一段也能正常导入，名称留空）
+/// ```
+/// BLCFG1
+/// SVC=6e400001-b5a3-f393-e0a9-e50e24dcca9e
+/// WR=6e400002-b5a3-f393-e0a9-e50e24dcca9e
+/// NTF=6e400003-b5a3-f393-e0a9-e50e24dcca9e
+/// CMD=hex|FF55AA02900100|1|01|0||100|100|开机
+/// CMD=ascii|AT+VER?|1|OK|1|ERROR|100|100|读版本
+/// ```
+///
+/// 版本号说明：本 App 还没对外发布，指令名称直接做成 v1 的**可选第 9 段**，
+/// 不另开 v2。解析侧对「只有 8 段」和「有 9 段」两种写法都认，
+/// 手写的、早期试装版生成的老码一样能导入。
 const int kQrFormatVersion = 1;
 
 /// 二维码文本首行前缀（不带版本号）。
@@ -53,6 +66,7 @@ class QrParseResult {
     this.notifyUuid = '',
     this.commands = const [],
     this.unknownLines = 0,
+    this.hasNameField = false,
   });
 
   final bool ok;
@@ -67,6 +81,13 @@ class QrParseResult {
 
   /// 本版本不认识的字段行数（前向兼容：只提示，不报错）。
   final int unknownLines;
+
+  /// 这份二维码的 CMD 段是否写了第 9 段（指令名称）。
+  /// 老码只有 8 段，导入后名称为空。
+  final bool hasNameField;
+
+  /// 解析出的指令里有几条真的填了名称。
+  int get namedCount => commands.where((c) => c.name.trim().isNotEmpty).length;
 }
 
 class BtParamStore extends ChangeNotifier {
@@ -249,6 +270,8 @@ class BtParamStore extends ChangeNotifier {
         _escape(c.failText),
         c.timeoutMs.toString(),
         c.nextDelayMs.toString(),
+        // v2 新增的第 9 段：指令名称（可为空，空就是 `...|100|100|`）
+        _escape(c.name),
       ].join('|');
 
   /// 二维码文本里的转义：`\` → `\\`，`|` → `\|`，换行 → `\n`。
@@ -343,6 +366,7 @@ class BtParamStore extends ChangeNotifier {
     var ntf = '';
     final cmds = <SendCommand>[];
     var unknown = 0;
+    var hasName = false;
 
     for (final line in lines.skip(1)) {
       final idx = line.indexOf('=');
@@ -369,6 +393,8 @@ class BtParamStore extends ChangeNotifier {
             break;
           }
           String at(int i) => i < seg.length ? _unescape(seg[i]) : '';
+          // 第 9 段（指令名称）是可选的：老码只有 8 段，读到就要，读不到就空
+          if (seg.length >= 9) hasName = true;
           cmds.add(SendCommand(
             format: CmdFormat.fromName(at(0).trim().toLowerCase()),
             text: at(1),
@@ -379,6 +405,8 @@ class BtParamStore extends ChangeNotifier {
             timeoutMs: int.tryParse(at(6).trim()) ?? kDefaultCmdTimeoutMs,
             nextDelayMs:
                 int.tryParse(at(7).trim()) ?? kDefaultCmdNextDelayMs,
+            // 第 9 段：指令名称（可选）
+            name: at(8).trim(),
           ));
           break;
         default:
@@ -393,6 +421,12 @@ class BtParamStore extends ChangeNotifier {
         message: '二维码里没有可识别的配置项',
       );
     }
+
+    // 版本号只用于"码比 App 新"的提示；8 段/9 段两种写法都按能读的字段导入
+    final String msg = version > kQrFormatVersion
+        ? '二维码版本 v$version 比本 App（v$kQrFormatVersion）新，'
+            '已按能识别的字段导入'
+        : '识别成功：${cmds.length} 条指令';
     return QrParseResult(
       ok: true,
       version: version,
@@ -401,10 +435,8 @@ class BtParamStore extends ChangeNotifier {
       notifyUuid: ntf,
       commands: cmds,
       unknownLines: unknown,
-      message: version > kQrFormatVersion
-          ? '二维码版本 v$version 比本 App（v$kQrFormatVersion）新，'
-              '已按能识别的字段导入'
-          : '识别成功：${cmds.length} 条指令',
+      hasNameField: hasName,
+      message: msg,
     );
   }
 

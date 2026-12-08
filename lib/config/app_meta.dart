@@ -10,16 +10,28 @@
 library;
 
 /// 显示用的版本名（与 pubspec 的 `version:` 前半段一致）。
-const String kAppVersionName = '1.2.0';
+const String kAppVersionName = '1.3.0';
 
 /// Android versionCode（与 pubspec 的 `version:` 后半段一致）。
-const int kAppVersionCode = 4;
+const int kAppVersionCode = 5;
 
 /// App 名称（界面标题用）。
 const String kAppName = '蓝牙批量下发指令';
 
 /// 各版本更新内容（**新版在最前面**）。
 const List<AppRelease> kAppReleases = <AppRelease>[
+  AppRelease(
+    version: '1.3.0',
+    code: 5,
+    date: '2026-12-08',
+    items: <String>[
+      '指令容器标题行新增「名称」输入框（可选）：在「指令 N」和删除按钮中间，'
+          '如 开机 / 读版本 / 解锁，留空就只显示序号',
+      '指令名称会显示在数据记录的「指令明细」里，如 1)【开机】发 XX 收 YY ✔',
+      '配置二维码把指令名称一起编码；扫码导入时名称原样恢复',
+      '导入兼容：只有 8 段的老写法（没有名称）照样能导入，名称留空',
+    ],
+  ),
   AppRelease(
     version: '1.2.0',
     code: 4,

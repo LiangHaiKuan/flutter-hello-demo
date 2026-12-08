@@ -562,6 +562,7 @@ class DeviceSender {
     _replies.add('');
     _steps.add(CmdStep(
       index: index,
+      label: cmd.name.trim(),
       sendHex: sendHex,
       replyHex: '',
       ok: false,
@@ -573,6 +574,7 @@ class DeviceSender {
       _failReason = '第 ${index + 1} 条：写入特征失败（设备可能已断开）';
       _steps[index] = CmdStep(
         index: index,
+        label: cmd.name.trim(),
         sendHex: sendHex,
         replyHex: '',
         ok: false,
@@ -586,6 +588,7 @@ class DeviceSender {
       _replies[index] = replyHex;
       _steps[index] = CmdStep(
         index: index,
+        label: cmd.name.trim(),
         sendHex: sendHex,
         replyHex: replyHex,
         ok: true,
@@ -616,6 +619,7 @@ class DeviceSender {
       }
       _steps[index] = CmdStep(
         index: index,
+        label: cmd.name.trim(),
         sendHex: sendHex,
         replyHex: replyHex,
         ok: ok,

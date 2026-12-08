@@ -38,6 +38,7 @@ const int kDefaultCmdNextDelayMs = 100;
 
 class SendCommand {
   SendCommand({
+    String name = '',
     String text = '',
     this.checkSuccess = false,
     String successText = '',
@@ -46,9 +47,16 @@ class SendCommand {
     this.timeoutMs = kDefaultCmdTimeoutMs,
     this.nextDelayMs = kDefaultCmdNextDelayMs,
     this.format = CmdFormat.hex,
-  })  : text = text,
+  })  : name = name,
+        text = text,
         successText = successText,
         failText = failText;
+
+  /// 这条指令的名称（**可选**，如「开机」「读版本」「解锁」）。
+  ///
+  /// 纯给人看的标签，不参与下发：界面标题、数据记录明细、配置二维码都用它，
+  /// 让一串 HEX 一眼能认出来是干什么的。留空就只显示序号。
+  String name;
 
   /// 下发指令原文。
   String text;
@@ -75,6 +83,7 @@ class SendCommand {
   CmdFormat format;
 
   SendCommand clone() => SendCommand(
+        name: name,
         text: text,
         checkSuccess: checkSuccess,
         successText: successText,
@@ -88,11 +97,17 @@ class SendCommand {
   /// 是否需要等回包（任一校验勾选即需要）。
   bool get needReply => checkSuccess || checkFail;
 
+  /// 界面上显示这条指令的标识：有名称用名称，没名称用序号。
+  String tagOf(int index) {
+    final n = name.trim();
+    return n.isEmpty ? '第 ${index + 1} 条指令' : '第 ${index + 1} 条「$n」';
+  }
+
   // -------------------- 校验 --------------------
 
   /// 检查这条指令配置是否可用。返回 null = 可下发，否则返回中文原因。
   String? validate({int index = 0}) {
-    final tag = '第 ${index + 1} 条指令';
+    final tag = tagOf(index);
     if (text.trim().isEmpty) return '$tag：下发指令不能为空';
     if (format == CmdFormat.hex && parseHexBytes(text) == null) {
       return '$tag：下发指令不是合法的 16 进制'
@@ -141,6 +156,7 @@ class SendCommand {
   // -------------------- 持久化 --------------------
 
   Map<String, dynamic> toJson() => {
+        'name': name,
         'text': text,
         'chkSuccess': checkSuccess,
         'success': successText,
@@ -152,6 +168,8 @@ class SendCommand {
       };
 
   static SendCommand fromJson(Map<String, dynamic> j) => SendCommand(
+        // 老版本配置里没有 name 字段，读不到就是空（不影响使用）
+        name: (j['name'] ?? '').toString(),
         text: (j['text'] ?? '').toString(),
         checkSuccess: j['chkSuccess'] == true,
         successText: (j['success'] ?? '').toString(),
@@ -179,10 +197,14 @@ class CmdStep {
     required this.replyHex,
     required this.ok,
     this.note = '',
+    this.label = '',
   });
 
   /// 第几条（从 0 开始）。
   final int index;
+
+  /// 这条指令的名称（用户填的，可能为空）。
+  final String label;
 
   /// 实际写进特征的字节（HEX，带空格）。
   final String sendHex;
@@ -196,17 +218,20 @@ class CmdStep {
   /// 备注：`未校验` / `超时无回包` / `回包不匹配` / `写入失败` 等。
   final String note;
 
-  /// 单条的人读文本，如 `1)发 FF55AA001D 收 FF55AA001D ✔`。
+  /// 单条的人读文本，如 `1)【开机】发 FF55AA001D 收 FF55AA001D ✔`。
   String get lineText {
     final s = sendHex.isEmpty ? '（空）' : sendHex;
     final r = replyHex.isEmpty ? '无' : replyHex;
     final mark = ok ? '✔' : '✘';
     final tail = note.isEmpty ? '' : '（$note）';
-    return '${index + 1})发 $s 收 $r $mark$tail';
+    final n = label.trim();
+    final head = n.isEmpty ? '${index + 1})' : '${index + 1})【$n】';
+    return '$head发 $s 收 $r $mark$tail';
   }
 
   Map<String, dynamic> toJson() => {
         'index': index,
+        'label': label,
         'send': sendHex,
         'reply': replyHex,
         'ok': ok,
@@ -215,6 +240,7 @@ class CmdStep {
 
   static CmdStep fromJson(Map<String, dynamic> j) => CmdStep(
         index: (j['index'] as num?)?.toInt() ?? 0,
+        label: (j['label'] ?? '').toString(),
         sendHex: (j['send'] ?? '').toString(),
         replyHex: (j['reply'] ?? '').toString(),
         ok: j['ok'] == true,

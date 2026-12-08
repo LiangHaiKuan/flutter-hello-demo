@@ -154,7 +154,8 @@ class _ConfigQrPageState extends State<ConfigQrPage> {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text('格式版本：v${parsed.version}'),
+              Text('格式版本：v${parsed.version}'
+                  '${parsed.namedCount > 0 ? '（${parsed.namedCount} 条带名称）' : ''}'),
               const SizedBox(height: 6),
               Text('服务 UUID：${parsed.serviceUuid.isEmpty ? '（不变）' : parsed.serviceUuid}'),
               Text('发送特征：${parsed.writeUuid.isEmpty ? '（不变）' : parsed.writeUuid}'),
@@ -165,7 +166,9 @@ class _ConfigQrPageState extends State<ConfigQrPage> {
                 Padding(
                   padding: const EdgeInsets.only(top: 4),
                   child: Text(
-                    '${i + 1}. [${parsed.commands[i].format.label}] '
+                    '${i + 1}. '
+                    '${parsed.commands[i].name.trim().isEmpty ? '' : '【${parsed.commands[i].name.trim()}】'}'
+                    '[${parsed.commands[i].format.label}] '
                     '${parsed.commands[i].text}'
                     '${parsed.commands[i].checkSuccess ? ' · 校验成功' : ''}'
                     '${parsed.commands[i].checkFail ? ' · 校验失败' : ''}',
@@ -173,6 +176,15 @@ class _ConfigQrPageState extends State<ConfigQrPage> {
                         fontFamily: 'monospace', fontSize: 12.5),
                   ),
                 ),
+              if (!parsed.hasNameField) ...[
+                const SizedBox(height: 8),
+                Text(
+                  '这份二维码没带指令名称（只有 8 段的老写法），'
+                  '导入后名称留空，手动补几个字就行',
+                  style: TextStyle(
+                      fontSize: 12, color: Theme.of(ctx).colorScheme.outline),
+                ),
+              ],
               if (parsed.unknownLines > 0) ...[
                 const SizedBox(height: 8),
                 Text(
@@ -280,7 +292,7 @@ class _ConfigQrPageState extends State<ConfigQrPage> {
                   child: _buildQr(),
                 ),
                 const SizedBox(height: 12),
-                Text('格式版本 v$kQrFormatVersion',
+                Text('格式版本 v$kQrFormatVersion（指令名称一起编码）',
                     style: theme.textTheme.bodySmall
                         ?.copyWith(color: cs.outline)),
               ],
