@@ -44,7 +44,8 @@ def fail(msg):
 
 # ---------------------------------------------------------------- 签名
 def signing_block(kts, args):
-    store = args.keystore
+    # Gradle 的 file(...) 以 android/app 为基准目录，仓库根目录要往上两级
+    store = "../../" + args.keystore.replace("\\", "/")
     if kts:
         return (
             '    signingConfigs {\n'
