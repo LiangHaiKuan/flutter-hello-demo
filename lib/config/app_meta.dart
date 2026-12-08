@@ -10,16 +10,27 @@
 library;
 
 /// 显示用的版本名（与 pubspec 的 `version:` 前半段一致）。
-const String kAppVersionName = '1.1.1';
+const String kAppVersionName = '1.2.0';
 
 /// Android versionCode（与 pubspec 的 `version:` 后半段一致）。
-const int kAppVersionCode = 3;
+const int kAppVersionCode = 4;
 
 /// App 名称（界面标题用）。
 const String kAppName = '蓝牙批量下发指令';
 
 /// 各版本更新内容（**新版在最前面**）。
 const List<AppRelease> kAppReleases = <AppRelease>[
+  AppRelease(
+    version: '1.2.0',
+    code: 4,
+    date: '2026-12-08',
+    items: <String>[
+      '安装包从 167 MB 压到 release + 拆 ABI：arm64 单包约 20~30 MB',
+      '改为 release 正式构建：JIT 引擎 / 调试符号 / 未压缩资源全部去掉',
+      '固定发布签名（不再是每次 CI 随机 debug 密钥），以后升级可直接覆盖安装',
+      '首次装本版需先卸载旧的 debug 版一次（签名变了，之后永不再需要）',
+    ],
+  ),
   AppRelease(
     version: '1.1.1',
     code: 3,

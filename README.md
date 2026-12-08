@@ -172,12 +172,46 @@ git add ci/icon && git commit -m "图标：换成 XXX"
 | 步骤 | 做什么 |
 |---|---|
 | 1 | 推送到 `蓝牙批量下发指令` 分支 |
-| 2 | GitHub → Actions → Build BLE Batch Send APK（约 4~8 分钟） |
-| 3 | 下载 Artifacts 里的 `ble-batch-send-debug-apk` |
-| 4 | 把 APK 拖到 `2-安装APK.bat` 上安装 |
-| 5 | 双击 `1-查看日志.bat` 看 `[A4STAGE]` 中文阶段日志 |
+| 2 | GitHub → Actions → Build BLE Batch Send APK（约 6~10 分钟） |
+| 3 | 下载 Artifacts 里的 `ble-batch-send-release-apk`，解压得 3 个 APK |
+| 4 | **优先用 `app-arm64-v8a-release.apk`**（体积最小，2018 年后的手机都是 arm64） |
+| 5 | 把 APK 拖到 `2-安装APK.bat` 上安装 |
+| 6 | 双击 `1-查看日志.bat` 看 `[A4STAGE]` 中文阶段日志 |
 
 `3-查看全部日志.bat` 看全部 logcat（排查蓝牙连不上时用）。
+
+### 三个 APK 怎么选
+
+| 文件 | 说明 |
+|---|---|
+| `app-arm64-v8a-release.apk` | **首选**。64 位 ARM，现代手机全兼容，体积最小 |
+| `app-armeabi-v7a-release.apk` | 兜底。2017 年前的老 32 位机器用 |
+| `app-release.apk` | 通用包（arm + arm64 二合一），谁都能装，体积最大 |
+
+### 为什么从 167 MB 降到几十 MB
+
+| 来源 | debug 包 | release 包 |
+|---|---|---|
+| Dart 运行时 | JIT 引擎（含完整编译器）+ 调试符号 | AOT 预编译，只留执行代码 |
+| ABI | arm64 + armv7 + x86_64 三套 | 拆包后单包只有一套 |
+| 代码 / 资源 | 不裁剪 | R8 去死代码 + 资源收缩 |
+| 资源压缩 | 未压缩 / 仅对齐 | 按需 alignment，能压的都压 |
+
+构建参数（`.github/workflows/build-apk.yml` 里改）：
+
+```
+flutter build apk --release --split-per-abi --target-platform android-arm,android-arm64
+flutter build apk --release --target-platform android-arm,android-arm64
+```
+
+签名：`ci/inject_android.py` 把 `ci/ble-release.jks`（别名 `ble`，口令 `blebatch2026`）
+注入成 release 签名，并挂上 `ci/proguard-rules.pro` 的保留规则。**这个 jks 别删**，
+删了下次签名就换，用户又得卸载重装。
+
+### 需要 debug 包排查时
+
+想在手机上抓更详细的 Dart 报错，可以临时把上面两条 build 命令换回
+`flutter build apk --debug`，产物约 167 MB，仅供排查用，别拿去现场发。
 
 安卓权限（由 `ci/AndroidManifest.xml` 注入）：BLUETOOTH_SCAN / BLUETOOTH_CONNECT /
 旧版蓝牙权限 / 定位 / 相机 / BLE 硬件声明，应用名「蓝牙批量下发指令」。

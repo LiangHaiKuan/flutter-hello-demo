@@ -2,7 +2,7 @@ name: ble_batch_send
 description: "蓝牙批量下发指令工具（多系列 · 逐台连接 · 订阅特征 · 下发校验 · 自动断开）"
 publish_to: 'none'
 
-version: 1.1.1+3
+version: 1.2.0+4
 
 environment:
   sdk: '>=3.0.0 <4.0.0'

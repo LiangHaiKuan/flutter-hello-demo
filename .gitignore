@@ -18,6 +18,10 @@ android/key.properties
 *.jks
 *.keystore
 
+# 例外：本项目的固定发布签名（内部工具，上传到公开仓库也无所谓）。
+# 必须保留在仓库里，否则云端每次 CI 换一次签名，用户就要卸载重装。
+!ci/ble-release.jks
+
 # 系统垃圾
 .DS_Store
 Thumbs.db
