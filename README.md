@@ -173,35 +173,43 @@ git add ci/icon && git commit -m "图标：换成 XXX"
 |---|---|
 | 1 | 推送到 `蓝牙批量下发指令` 分支 |
 | 2 | GitHub → Actions → Build BLE Batch Send APK（约 6~10 分钟） |
-| 3 | 下载 Artifacts 里的 `ble-batch-send-release-apk`，解压得 3 个 APK |
-| 4 | **优先用 `app-arm64-v8a-release.apk`**（体积最小，2018 年后的手机都是 arm64） |
+| 3 | 下载 Artifacts 里的 `ble-batch-send-release-apk`，解压得**一个** `app-release.apk` |
+| 4 | 这个 APK 就是通用包（arm + arm64 二合一，约 48MB），真机都能装 |
 | 5 | 把 APK 拖到 `2-安装APK.bat` 上安装 |
 | 6 | 双击 `1-查看日志.bat` 看 `[A4STAGE]` 中文阶段日志 |
 
 `3-查看全部日志.bat` 看全部 logcat（排查蓝牙连不上时用）。
 
-### 三个 APK 怎么选
+### 只出一个通用包（2026-12 起）
 
 | 文件 | 说明 |
 |---|---|
-| `app-arm64-v8a-release.apk` | **首选**。64 位 ARM，现代手机全兼容，体积最小 |
-| `app-armeabi-v7a-release.apk` | 兜底。2017 年前的老 32 位机器用 |
-| `app-release.apk` | 通用包（arm + arm64 二合一），谁都能装，体积最大 |
+| `app-release.apk` | **唯一的包**。arm + arm64 二合一，2017 年前的老 32 位机到现在的新机都能装 |
+
+不再出 `app-arm64-v8a-release.apk` / `app-armeabi-v7a-release.apk`：
+现场只需要一个包，少一个包就少一次装错人的机会。
+真机没有 x86/x86_64（那是模拟器架构），构建时已经彻底排除。
 
 ### 为什么从 167 MB 降到几十 MB
 
-| 来源 | debug 包 | release 包 |
+| 来源 | debug 包 | release 通用包 |
 |---|---|---|
-| Dart 运行时 | JIT 引擎（含完整编译器）+ 调试符号 | AOT 预编译，只留执行代码 |
-| ABI | arm64 + armv7 + x86_64 三套 | 拆包后单包只有一套 |
+| Dart 运行时 | JIT 引擎（含完整编译器）+ 调试符号 | AOT 预编译，只留执行代码 + 符号名混淆 |
+| ABI | arm64 + armv7 + x86_64 三套 | 只 arm + arm64 两套，x86/x86_64 直接不打包 |
 | 代码 / 资源 | 不裁剪 | R8 去死代码 + 资源收缩 |
 | 资源压缩 | 未压缩 / 仅对齐 | 按需 alignment，能压的都压 |
 
 构建参数（`.github/workflows/build-apk.yml` 里改）：
 
 ```
-flutter build apk --release --split-per-abi --target-platform android-arm,android-arm64
-flutter build apk --release --target-platform android-arm,android-arm64
+flutter build apk --release --target-platform android-arm,android-arm64 \
+  --obfuscate --split-debug-info=build/symbols
+```
+
+签名 + R8 + ABI 过滤集中在 `ci/inject_android.py`，构建前跑一次即可：
+
+```bash
+python3 ci/inject_android.py --abis armeabi-v7a,arm64-v8a
 ```
 
 签名：`ci/inject_android.py` 把 `ci/ble-release.jks`（别名 `ble`，口令 `blebatch2026`）
