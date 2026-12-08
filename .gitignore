@@ -21,3 +21,6 @@ android/key.properties
 # 系统垃圾
 .DS_Store
 Thumbs.db
+
+# 固定发布签名（云端 release 签名用，必须进仓库）
+!ci/ble-release.jks

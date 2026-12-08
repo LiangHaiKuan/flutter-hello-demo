@@ -1,5 +1,6 @@
 name: Build C3-4G APK
 
+# 2026-12：debug 全架构（167MB）改为 release 通用包（arm + arm64，不含模拟器架构），目标 ≤50MB
 on:
   push:
     branches: [ "C3-4G量产工具" ]
@@ -39,18 +40,49 @@ jobs:
           cp ci/MainActivity.kt android/app/src/main/kotlin/com/lhk/c3_4g_production_tool/MainActivity.kt
           rm -rf test
 
+      - name: 提升 compileSdk 至 36（新插件要求）
+        run: |
+          sed -i 's/flutter.compileSdkVersion/36/g' android/app/build.gradle || true
+          sed -i 's/flutter.compileSdkVersion/36/g' android/app/build.gradle.kts || true
+
+      # 固定发布签名 + R8 收缩 + ABI 过滤（只留 arm / arm64，模拟器架构不要）
+      - name: 注入发布签名 / R8 收缩 / ABI 过滤
+        run: python3 ci/inject_android.py --abis armeabi-v7a,arm64-v8a
+
       - name: 拉取依赖
         run: flutter pub get
 
       - name: 静态检查
         run: flutter analyze --no-fatal-infos
 
-      - name: 编译 Debug APK
-        run: flutter build apk --debug
+      - name: 编译 Release 通用 APK（arm + arm64，不含模拟器架构）
+        run: flutter build apk --release --target-platform android-arm,android-arm64
+
+      - name: 体积报告（目标 ≤ 50 MB）
+        run: |
+          LIMIT=52428800
+          over=0
+          {
+            echo "### APK 体积"
+            echo ""
+            echo "| 文件 | 体积 | 结论 |"
+            echo "|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "========== APK 体积 =========="
+          for f in build/app/outputs/flutter-apk/*.apk; do
+            bytes=$(stat -c%s "$f")
+            mb=$(awk -v s="$bytes" 'BEGIN{printf "%.1f", s/1048576}')
+            if [ "$bytes" -le "$LIMIT" ]; then note="✅ ≤ 50MB"; else note="❌ 超 50MB"; over=1; fi
+            echo "${mb} MB   $(basename "$f")   ${note}"
+            echo "| $(basename "$f") | ${mb} MB | ${note} |" >> "$GITHUB_STEP_SUMMARY"
+          done
+          if [ "$over" = "1" ]; then
+            echo "::warning::有 APK 超过 50MB 目标线，需要继续压"
+          fi
 
       - name: 上传 APK
         uses: actions/upload-artifact@v4
         with:
           name: c3-4g-production-tool-apk
-          path: build/app/outputs/flutter-apk/app-debug.apk
+          path: build/app/outputs/flutter-apk/app-release.apk
           retention-days: 30
