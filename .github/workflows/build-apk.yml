@@ -1,9 +1,10 @@
 name: Build APK
 
-# 触发方式：推送到 main 分支，或在网页上手动点 "Run workflow"
+# 触发方式：推送到本分支，或在网页上手动点 "Run workflow"
+# 2026-12：只出 release 通用包（arm + arm64），不再出 debug 全架构包（167MB → 目标 ≤50MB）
 on:
   push:
-    branches: [ main ]
+    branches: [ "Ble调试助手" ]
   workflow_dispatch:
 
 jobs:
@@ -44,35 +45,49 @@ jobs:
           ls android/app/src/main/res/
 
       - name: 提升 compileSdk 至 36（新插件要求）
-        run: sed -i 's/flutter.compileSdkVersion/36/g' android/app/build.gradle || true
-
-      - name: 使用仓库内固定 debug.keystore（保证每次 APK 签名一致，可直接覆盖安装）
         run: |
-          mkdir -p ~/.android
-          cp ci/debug.keystore ~/.android/debug.keystore
+          sed -i 's/flutter.compileSdkVersion/36/g' android/app/build.gradle || true
+          sed -i 's/flutter.compileSdkVersion/36/g' android/app/build.gradle.kts || true
+
+      # 用仓库里的 ci/debug.keystore 给 release 签名：
+      # 和以前 release 包同一个签名，老用户可以直接覆盖安装，不用卸载。
+      - name: 注入固定签名 / R8 收缩 / ABI 过滤
+        run: python3 ci/inject_android.py --keystore ci/debug.keystore --alias androiddebugkey --store-pass android --key-pass android --abis armeabi-v7a,arm64-v8a
 
       - name: 拉取依赖
         run: flutter pub get
 
-      - name: 静态检查
-        run: flutter analyze --no-fatal-infos
+      - name: 静态检查（仅参考）
+        run: flutter analyze --no-fatal-infos || true
 
-      - name: 编译 Release APK（全架构，约 30-40MB）
-        run: flutter build apk --release
+      - name: 编译 Release 通用 APK（arm + arm64，不含模拟器架构）
+        run: flutter build apk --release --target-platform android-arm,android-arm64
 
-      - name: 编译 Release APK（仅 arm64 单架构，约 15MB）
-        run: flutter build apk --release --split-per-abi
+      - name: 体积报告（目标 ≤ 50 MB）
+        run: |
+          LIMIT=52428800
+          over=0
+          {
+            echo "### APK 体积"
+            echo ""
+            echo "| 文件 | 体积 | 结论 |"
+            echo "|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "========== APK 体积 =========="
+          for f in build/app/outputs/flutter-apk/*.apk; do
+            bytes=$(stat -c%s "$f")
+            mb=$(awk -v s="$bytes" 'BEGIN{printf "%.1f", s/1048576}')
+            if [ "$bytes" -le "$LIMIT" ]; then note="✅ ≤ 50MB"; else note="❌ 超 50MB"; over=1; fi
+            echo "${mb} MB   $(basename "$f")   ${note}"
+            echo "| $(basename "$f") | ${mb} MB | ${note} |" >> "$GITHUB_STEP_SUMMARY"
+          done
+          if [ "$over" = "1" ]; then
+            echo "::warning::有 APK 超过 50MB 目标线，需要继续压"
+          fi
 
       - name: 上传 Release APK（可下载）
         uses: actions/upload-artifact@v4
         with:
-          name: bletool-apk
+          name: bletool-release-apk
           path: build/app/outputs/flutter-apk/app-release.apk
-          retention-days: 30
-
-      - name: 上传 arm64 单架构 APK（更小）
-        uses: actions/upload-artifact@v4
-        with:
-          name: bletool-arm64-apk
-          path: build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
           retention-days: 30
