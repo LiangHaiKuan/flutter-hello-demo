@@ -1,34 +1,114 @@
-name: hello_demo
-description: "Flutter 云端编译闭环练习 Demo"
-publish_to: 'none'
+name: a4_ota_demo
+description: "A new Flutter project."
+# The following line prevents the package from being accidentally published to
+# pub.dev using `flutter pub publish`. This is preferred for private packages.
+publish_to: 'none' # Remove this line if you wish to publish to pub.dev
+
+# The following defines the version and build number for your application.
+# A version number is three numbers separated by dots, like 1.2.43
+# followed by an optional build number separated by a +.
+# Both the version and the builder number may be overridden in flutter
+# build by specifying --build-name and --build-number, respectively.
+# In Android, build-name is used as versionName while build-number used as versionCode.
+# Read more about Android versioning at https://developer.android.com/studio/publish/versioning
+# In iOS, build-name is used as CFBundleShortVersionString while build-number is used as CFBundleVersion.
+# Read more about iOS versioning at
+# https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
+# In Windows, build-name is used as the major, minor, and patch parts
+# of the product and file versions while build-number is used as the build suffix.
 version: 1.0.0+1
 
 environment:
-  sdk: '>=3.0.0 <4.0.0'
+  sdk: ^3.10.4
 
+# Dependencies specify other packages that your package needs in order to work.
+# To automatically upgrade your package dependencies to the latest versions
+# consider running `flutter pub upgrade --major-versions`. Alternatively,
+# dependencies can be manually updated by changing the version numbers below to
+# the latest version available on pub.dev. To see which dependencies have newer
+# versions available, run `flutter pub outdated`.
 dependencies:
   flutter:
     sdk: flutter
 
-  # 扫码输入模块
-  # 相机扫码（ML Kit 条码，离线识别）
-  mobile_scanner: ^7.0.1
-  # 相机运行时权限
-  permission_handler: ^12.0.1
-  # 配置 / 黑白名单持久化
-  path_provider: ^2.1.4
-  # 扫码成功提示音
-  audioplayers: ^6.1.0
-  # 白名单 TXT 文件导入
+  # The following adds the Cupertino Icons font to your application.
+  # Use with the CupertinoIcons class for iOS style icons.
+  cupertino_icons: ^1.0.8
+
+  # BLE（与主 App 保持同一版本，TeLink OTA 协议层依赖）
+  flutter_blue_plus: ^1.36.8
+  # 文件选择（选取本地 .bin 固件）
   file_picker: ^10.3.3
+  # 运行时权限申请（蓝牙/定位）
+  permission_handler: ^12.0.1
+  # 保屏，避免 OTA 过程中息屏断开蓝牙
+  wakelock_plus: ^1.2.8
+  # Excel 解析（导入 SN 列表）/ 生成（导出模板）
+  excel: ^4.0.6
+  # 解压/重打包 xlsx（用于规避 excel 库 numFmtId bug）
+  archive: ^3.6.1
+  # 文件保存（导出 Excel 模板到下载目录）
+  path_provider: ^2.1.4
+  # 系统分享/打开文件（保存模板后提示打开）
+  share_plus: ^10.0.0
+  # 系统语音播报（TTS）：每台结束播报「成功/失败」、全部结束播报「全部OTA结束」
+  flutter_tts: ^4.2.5
+  # GBK 解码（纯 Dart）：白名单导入 TXT/CSV 时，非 UTF-8 文件（Windows 中文
+  # 默认的「ANSI」编码）自动按 GBK 读取，避免乱码
+  fast_gbk: ^1.0.0
+  # 相机扫码识别（ML Kit 条码，离线识别，无需网络）：② 容器「扫码输入」按钮
+  mobile_scanner: ^7.0.1
+  # 扫码成功提示音（播放 assets/sounds/scan_beep.wav）
+  audioplayers: ^6.1.0
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
-  flutter_lints: ^5.0.0
 
+  # The "flutter_lints" package below contains a set of recommended lints to
+  # encourage good coding practices. The lint set provided by the package is
+  # activated in the `analysis_options.yaml` file located at the root of your
+  # package. See that file for information about deactivating specific lint
+  # rules and activating additional ones.
+  flutter_lints: ^6.0.0
+
+# For information on the generic Dart part of this file, see the
+# following page: https://dart.dev/tools/pub/pubspec
+
+# The following section is specific to Flutter packages.
 flutter:
+
+  # The following line ensures that the Material Icons font is
+  # included with your application, so that you can use the icons in
+  # the material Icons class.
   uses-material-design: true
+
   # 扫码成功提示音
   assets:
     - assets/sounds/scan_beep.wav
+
+  # An image asset can refer to one or more resolution-specific "variants", see
+  # https://flutter.dev/to/resolution-aware-images
+
+  # For details regarding adding assets from package dependencies, see
+  # https://flutter.dev/to/asset-from-package
+
+  # To add custom fonts to your application, add a fonts section here,
+  # in this "flutter" section. Each entry in this list should have a
+  # "family" key with the font family name, and a "fonts" key with a
+  # list giving the asset and other descriptors for the font. For
+  # example:
+  # fonts:
+  #   - family: Schyler
+  #     fonts:
+  #       - asset: fonts/Schyler-Regular.ttf
+  #       - asset: fonts/Schyler-Italic.ttf
+  #         style: italic
+  #   - family: Trajan Pro
+  #     fonts:
+  #       - asset: fonts/TrajanPro.ttf
+  #       - asset: fonts/TrajanPro_Bold.ttf
+  #         weight: 700
+  #
+  # For details regarding fonts from package dependencies,
+  # see https://flutter.dev/to/font-from-package

@@ -1,20 +1,21 @@
 @echo off
 chcp 65001 >nul
-title 查看手机日志（Flutter）
-set ADB=E:\tools\platform-tools\adb.exe
-
-echo ============================================
-echo   1. 请先用数据线把手机连到电脑
-echo   2. 手机上要允许"USB调试"
-echo   3. 看到设备序列号后再按任意键开始
-echo ============================================
+title A4 OTA stage log（阶段日志）
+echo ============================================================
+echo  阶段日志（中文里程碑，一行一步）
+echo  Ctrl+S = 暂停滚动   Ctrl+Q = 继续
+echo  Ctrl+C = 退出本窗口
+echo ============================================================
 echo.
-"%ADB%" devices
+echo checking device...
+"E:\tools\platform-tools\adb.exe" devices
 echo.
-pause
-
+echo 正在清空旧日志并开始抓取...
+echo 提示：如果窗口里迟迟没有输出，是正常的——只有 App 有动作时才会打日志。
+echo       请打开手机上的 App，选固件 / 扫码 / 点开始升级，日志就会滚出来。
 echo.
-echo ---------- 只显示 App 打印的日志（Ctrl+C 退出）----------
+"E:\tools\platform-tools\adb.exe" logcat -c
+"E:\tools\platform-tools\adb.exe" logcat -v time flutter:V *:S | findstr /C:"[A4STAGE]"
 echo.
-"%ADB%" logcat -s flutter:I
+echo 日志已结束（adb 已退出）。
 pause
