@@ -1,15 +1,29 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""云端构建前注入 Android 发布签名 + R8 收缩配置。
+"""云端构建前注入 Android 构建参数：发布签名 + R8 收缩 + ABI 过滤。
 
 背景：本仓库不带 android/ 目录，每次由 `flutter create` 现场生成骨架，
-模板里 release 用的是随机 debug 签名（每次 CI 都不同 → 覆盖安装被拒）。
-这里把固定的 ci/ble-release.jks 注入成 release 签名，并打开 minify +
-shrinkResources + proguard 规则，把 APK 体积压下来。
+模板里 release 用的是每次 CI 随机生成的 debug 签名（覆盖安装必失败），
+且默认把 x86 / x86_64 也打进包里（真机根本用不上，白占体积）。
+
+这里一次性做四件事：
+  1. 注入固定的发布签名（默认 ci/ble-release.jks）；
+  2. 打开 minify（R8）+ shrinkResources，挂 ci/proguard-rules.pro；
+  3. 在 defaultConfig 里写死 ABI：只留 armeabi-v7a + arm64-v8a
+     （真机就这两种；x86/x86_64 是给模拟器的，直接不要）；
+  4. 注入后逐项校验，缺一项就报错退出，绝不悄悄产出半成品。
+
+用法：
+  python3 ci/inject_android.py
+  python3 ci/inject_android.py --keystore ci/debug.keystore --alias androiddebugkey \
+      --store-pass android --key-pass android
+  python3 ci/inject_android.py --no-minify        # 只做签名 + ABI 过滤
+  python3 ci/inject_android.py --abis arm64-v8a   # 只出 64 位单架构
 
 同时兼容 build.gradle.kts（新模板）和 build.gradle（旧模板）。
 """
 
+import argparse
 import os
 import re
 import shutil
@@ -22,119 +36,165 @@ GRADLE = os.path.join(APP_DIR, "build.gradle")
 PROGUARD_SRC = os.path.join(ROOT, "ci", "proguard-rules.pro")
 PROGUARD_DST = os.path.join(APP_DIR, "proguard-rules.pro")
 
-STORE_PASS = "blebatch2026"
-KEY_ALIAS = "ble"
-
-KTS_SIGNING = '''    signingConfigs {
-        create("release") {
-            storeFile = file("../../ci/ble-release.jks")
-            storePassword = "%s"
-            keyAlias = "%s"
-            keyPassword = "%s"
-        }
-    }
-
-''' % (STORE_PASS, KEY_ALIAS, STORE_PASS)
-
-GROOVY_SIGNING = '''    signingConfigs {
-        release {
-            storeFile file("../../ci/ble-release.jks")
-            storePassword "%s"
-            keyAlias "%s"
-            keyPassword "%s"
-        }
-    }
-
-''' % (STORE_PASS, KEY_ALIAS, STORE_PASS)
-
-# 12 空格缩进，与模板 release { } 块体一致
-KTS_RELEASE_BODY = (
-    'signingConfig = signingConfigs.getByName("release")\n'
-    '            isMinifyEnabled = true\n'
-    '            isShrinkResources = true\n'
-    '            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), '
-    '"proguard-rules.pro")'
-)
-
-GROOVY_RELEASE_BODY = (
-    "signingConfig signingConfigs.release\n"
-    "            minifyEnabled true\n"
-    "            shrinkResources true\n"
-    "            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), "
-    "'proguard-rules.pro'"
-)
-
 
 def fail(msg):
     print("!! " + msg)
     sys.exit(1)
 
 
-def insert_signing(src, block):
-    m = re.search(r"^android\s*\{\s*$", src, re.M)
+# ---------------------------------------------------------------- 签名
+def signing_block(kts, args):
+    store = args.keystore
+    if kts:
+        return (
+            '    signingConfigs {\n'
+            '        create("release") {\n'
+            '            storeFile = file("%s")\n'
+            '            storePassword = "%s"\n'
+            '            keyAlias = "%s"\n'
+            '            keyPassword = "%s"\n'
+            '        }\n'
+            '    }\n\n'
+        ) % (store, args.store_pass, args.alias, args.key_pass)
+    return (
+        "    signingConfigs {\n"
+        "        release {\n"
+        '            storeFile file("%s")\n'
+        '            storePassword "%s"\n'
+        '            keyAlias "%s"\n'
+        '            keyPassword "%s"\n'
+        "        }\n"
+        "    }\n\n"
+    ) % (store, args.store_pass, args.alias, args.key_pass)
+
+
+def release_body(kts, minify):
+    if kts:
+        body = 'signingConfig = signingConfigs.getByName("release")'
+        if minify:
+            body += (
+                "\n            isMinifyEnabled = true"
+                "\n            isShrinkResources = true"
+                '\n            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), '
+                '"proguard-rules.pro")'
+            )
+        return body
+    body = "signingConfig signingConfigs.release"
+    if minify:
+        body += (
+            "\n            minifyEnabled true"
+            "\n            shrinkResources true"
+            "\n            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), "
+            "'proguard-rules.pro'"
+        )
+    return body
+
+
+# ---------------------------------------------------------------- ABI
+def abi_block(kts, abis):
+    joined = ", ".join('"%s"' % a for a in abis)
+    if kts:
+        return (
+            '        ndk {\n'
+            '            abiFilters += listOf(%s)\n'
+            '        }\n'
+        ) % joined
+    joined_g = ", ".join("'%s'" % a for a in abis)
+    return (
+        "        ndk {\n"
+        "            abiFilters %s\n"
+        "        }\n"
+    ) % joined_g
+
+
+# ---------------------------------------------------------------- 注入
+def insert_after(src, pattern, block, label):
+    m = re.search(pattern, src, re.M)
     if not m:
-        fail("找不到 `android {`，模板变了")
-    return src[: m.end()] + "\n" + block.rstrip("\n") + "\n" + src[m.end():]
+        fail("找不到 %s，模板变了" % label)
+    return src[: m.end()] + "\n" + block + src[m.end():]
 
 
-def inject_kts(path):
+def inject(kts, args):
+    path = KTS if kts else GRADLE
     src = open(path, encoding="utf-8").read()
-    if 'signingConfigs.getByName("release")' in src:
-        print("kts 已注入，跳过")
-        return
-    src = insert_signing(src, KTS_SIGNING)
 
-    old = 'signingConfig = signingConfigs.getByName("debug")'
+    # 1) 签名配置
+    if "signingConfigs.release" in src or 'signingConfigs.create("release")' in src \
+            or 'create("release")' in src:
+        print("签名配置已存在，跳过")
+    else:
+        src = insert_after(src, r"^android\s*\{\s*$", signing_block(kts, args), "android {")
+
+    # 2) release buildType
+    old = 'signingConfig = signingConfigs.getByName("debug")' if kts \
+        else "signingConfig signingConfigs.debug"
     if old not in src:
-        old = "signingConfig = signingConfigs.debug"
-    if old not in src:
-        fail('kts: 找不到 signingConfig = ...("debug")，模板变了')
-    src = src.replace(old, KTS_RELEASE_BODY, 1)
+        fail("找不到 release 的默认 debug 签名行（%s），模板变了" % old)
+    src = src.replace(old, release_body(kts, args.minify), 1)
+
+    # 3) ABI 过滤
+    if "abiFilters" in src:
+        print("abiFilters 已存在，跳过")
+    else:
+        src = insert_after(src, r"^    defaultConfig\s*\{\s*$",
+                           abi_block(kts, args.abis).rstrip("\n"), "defaultConfig {")
+
     open(path, "w", encoding="utf-8", newline="\n").write(src)
-    print("kts 注入完成：release 签名 + minify + shrinkResources")
+    print("注入完成 -> %s" % os.path.basename(path))
 
 
-def inject_groovy(path):
-    src = open(path, encoding="utf-8").read()
-    if "signingConfigs.release" in src:
-        print("groovy 已注入，跳过")
-        return
-    src = insert_signing(src, GROOVY_SIGNING)
-    if "signingConfig signingConfigs.debug" not in src:
-        fail("groovy: 找不到 signingConfig signingConfigs.debug，模板变了")
-    src = src.replace("signingConfig signingConfigs.debug", GROOVY_RELEASE_BODY, 1)
-    open(path, "w", encoding="utf-8", newline="\n").write(src)
-    print("groovy 注入完成")
+def verify(kts, args):
+    path = KTS if kts else GRADLE
+    body = open(path, encoding="utf-8").read()
+    low = body.lower()
+    echo = open(PROGUARD_DST, encoding="utf-8").read() if os.path.isfile(PROGUARD_DST) else ""
+    checks = [
+        ("签名文件", os.path.basename(args.keystore)),
+        ("签名块", 'create("release")' if kts else "signingconfigs.release"),
+        ("abiFilters", "abifilters"),
+        ("我们的 ABI", args.abis[0]),
+    ]
+    if args.minify:
+        checks += [("minify", "minify"), ("shrinkResources", "shrinkresources"),
+                   ("proguard", "proguard-rules.pro")]
+    for label, token in checks:
+        if token.lower() not in low and token.lower() not in echo.lower():
+            fail("注入后校验失败，缺少：%s（%s）" % (label, token))
+    print("校验通过：%s  签名=%s  ABI=%s  R8=%s"
+          % (os.path.basename(path), args.keystore, ",".join(args.abis),
+             "开" if args.minify else "关"))
 
 
 def main():
-    if not os.path.isfile(PROGUARD_SRC):
-        fail("缺少 ci/proguard-rules.pro")
-    jks = os.path.join(ROOT, "ci", "ble-release.jks")
+    p = argparse.ArgumentParser()
+    p.add_argument("--keystore", default="ci/ble-release.jks")
+    p.add_argument("--alias", default="ble")
+    p.add_argument("--store-pass", default="blebatch2026")
+    p.add_argument("--key-pass", default="blebatch2026")
+    p.add_argument("--abis", default="armeabi-v7a,arm64-v8a")
+    p.add_argument("--no-minify", dest="minify", action="store_false")
+    args = p.parse_args()
+    args.abis = [a.strip() for a in args.abis.split(",") if a.strip()]
+
+    jks = os.path.join(ROOT, args.keystore.replace("/", os.sep))
     if not os.path.isfile(jks):
-        fail("缺少 ci/ble-release.jks")
-    shutil.copyfile(PROGUARD_SRC, PROGUARD_DST)
-    print("已复制 proguard-rules.pro ->", PROGUARD_DST)
+        fail("缺少签名文件：%s" % args.keystore)
+    if args.minify:
+        if not os.path.isfile(PROGUARD_SRC):
+            fail("缺少 ci/proguard-rules.pro")
+        shutil.copyfile(PROGUARD_SRC, PROGUARD_DST)
+        print("已复制 proguard-rules.pro ->", PROGUARD_DST)
 
     if os.path.isfile(KTS):
-        target = KTS
-        inject_kts(KTS)
+        kts = True
     elif os.path.isfile(GRADLE):
-        target = GRADLE
-        inject_groovy(GRADLE)
+        kts = False
     else:
         fail("android/app 下既没有 build.gradle.kts 也没有 build.gradle")
 
-    body = open(target, encoding="utf-8").read().lower()
-    sign_token = (
-        "signingconfigs.release"
-        if target.endswith(".gradle")
-        else 'signingconfigs.getbyname("release")'
-    )
-    for token in ["ble-release.jks", "minify", "proguard-rules.pro", sign_token]:
-        if token not in body:
-            fail("注入后校验失败，缺少: " + token)
-    print("注入校验通过:", target)
+    inject(kts, args)
+    verify(kts, args)
 
 
 if __name__ == "__main__":

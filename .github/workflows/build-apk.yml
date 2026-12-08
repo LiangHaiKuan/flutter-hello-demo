@@ -58,10 +58,11 @@ jobs:
           sed -i 's/flutter.compileSdkVersion/36/g' android/app/build.gradle || true
           sed -i 's/flutter.compileSdkVersion/36/g' android/app/build.gradle.kts || true
 
-      # 固定发布签名（ci/ble-release.jks）+ 打开 R8 代码收缩 / 资源收缩。
-      # 不做这步的话 release 会用每次 CI 随机生成的 debug 密钥，覆盖安装必然失败。
-      - name: 注入发布签名与 R8 收缩规则
-        run: python3 ci/inject_android.py
+      # 固定发布签名（ci/ble-release.jks）+ R8 代码收缩 / 资源收缩
+      # + ABI 过滤（只留 armeabi-v7a / arm64-v8a，模拟器的 x86 不要）。
+      # 不做签名这步，release 会用每次 CI 随机生成的 debug 密钥，覆盖安装必然失败。
+      - name: 注入发布签名 / R8 收缩 / ABI 过滤
+        run: python3 ci/inject_android.py --abis armeabi-v7a,arm64-v8a
 
       - name: 清掉 flutter create 生成的模板测试
         run: rm -rf test
@@ -73,28 +74,32 @@ jobs:
       - name: 静态检查（仅参考）
         run: flutter analyze --no-fatal-infos || true
 
-      # 只编 arm64 + armeabi-v7a：真机就这两种，省掉 x86_64 直接少 1/3 体积
-      - name: 编译 Release APK（按 ABI 拆分，单包最小）
-        run: flutter build apk --release --split-per-abi --target-platform android-arm,android-arm64
-
-      - name: 编译 Release 通用 APK（arm + arm64 二合一，兜底）
+      # 只出一个「通用包」：arm + arm64 二合一，真机全都能装；
+      # --target-platform 把 x86 / x86_64（模拟器架构）彻底排除，体积直接少一截。
+      - name: 编译 Release 通用 APK（arm + arm64，不含模拟器架构）
         run: flutter build apk --release --target-platform android-arm,android-arm64
 
-      - name: 体积报告
+      - name: 体积报告（目标 ≤ 50 MB）
         run: |
-          echo "========== APK 体积 =========="
+          LIMIT=52428800
+          over=0
           {
             echo "### APK 体积"
             echo ""
-            echo "| 文件 | 体积 |"
-            echo "|---|---|"
+            echo "| 文件 | 体积 | 结论 |"
+            echo "|---|---|---|"
           } >> "$GITHUB_STEP_SUMMARY"
+          echo "========== APK 体积 =========="
           for f in build/app/outputs/flutter-apk/*.apk; do
             bytes=$(stat -c%s "$f")
             mb=$(awk -v s="$bytes" 'BEGIN{printf "%.1f", s/1048576}')
-            echo "${mb} MB   $(basename "$f")"
-            echo "| $(basename "$f") | ${mb} MB |" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$bytes" -le "$LIMIT" ]; then note="✅ ≤ 50MB"; else note="❌ 超 50MB"; over=1; fi
+            echo "${mb} MB   $(basename "$f")   ${note}"
+            echo "| $(basename "$f") | ${mb} MB | ${note} |" >> "$GITHUB_STEP_SUMMARY"
           done
+          if [ "$over" = "1" ]; then
+            echo "::warning::有 APK 超过 50MB 目标线，需要继续压"
+          fi
 
       - name: 上传 APK（可下载）
         uses: actions/upload-artifact@v4
