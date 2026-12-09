@@ -222,6 +222,8 @@ class SeriesSpec {
     this.snColLabel = 'SM 码在第几列',
     this.hexColLabel = 'HEX 在第几列',
     this.protocolHint = '',
+    this.payloadPrefix = '',
+    this.minPayloadBytes = 0,
   });
 
   /// 本系列有哪些烧录入口（顺序即界面顺序）。
@@ -271,6 +273,17 @@ class SeriesSpec {
 
   /// 一句话协议说明，显示在系列头卡上（给现场看一眼就知道发的是什么）。
   final String protocolHint;
+
+  /// 整包报文必须的开头（hex）。空 = 不校验。
+  ///
+  /// T11 是 `FF55AA`：导错表格 / 列号指到别的列时，这一行取出来的就不是本系列
+  /// 的报文，发下去设备根本不认 —— 与其发垃圾数据，不如当场拦住。
+  final String payloadPrefix;
+
+  /// 整包最少多少字节（0 = 不校验）。
+  ///
+  /// T11 的整包是 46 字节，取错列时往往只剩几个字节，一并发出去就是白烧。
+  final int minPayloadBytes;
 
   /// 自营系列：三个入口，自己拼包，回包按签名判，搜索不过滤名字。
   static const SeriesSpec own = SeriesSpec(
@@ -324,6 +337,8 @@ class SeriesSpec {
     snColLabel: '输入列（码）',
     hexColLabel: '输出列（整包）',
     protocolHint: '表格里的整包原样发，回包按 111111 / 000000 判（同旧版 App）',
+    payloadPrefix: 'FF55AA',
+    minPayloadBytes: 20,
   );
 }
 

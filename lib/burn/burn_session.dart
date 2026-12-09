@@ -37,8 +37,10 @@ class BurnSession {
       judge: cfg.spec.judge,
       okReply: cfg.okReply,
       failReply: cfg.failReply,
+      sentBytes: payload,
     );
     final completer = Completer<BurnVerdict>();
+    final stopwatch = Stopwatch()..start();
     // 计时从「开始发送」算，和旧 App 一致
     final verdictFuture = completer.future.timeout(
       Duration(milliseconds: cfg.timeoutMs),
@@ -54,14 +56,21 @@ class BurnSession {
 
     try {
       final packets = BurnProtocol.split(payload, cfg.chunkBytes);
-      for (final packet in packets) {
-        final ok = await link.write(packet);
+      for (var i = 0; i < packets.length; i++) {
+        // 最后一包开始发 = 整帧即将完整送达，从这一刻起才认设备回包。
+        // 之前收到的字节只可能是回显或者上一台的残留，一律不认。
+        if (i == packets.length - 1) matcher.beginJudging();
+
+        final ok = await link.write(packets[i]);
         if (!ok) {
+          stopwatch.stop();
           return BurnOutcome(
             verdict: BurnVerdict.sendError,
             sentHex: sentHex,
             receivedHex: matcher.receivedHex,
             detail: link.error ?? '写入失败',
+            echoDropped: matcher.echoDropped,
+            elapsedMs: stopwatch.elapsedMilliseconds,
           );
         }
         await Future<void>.delayed(Duration(milliseconds: cfg.gapMs));
@@ -76,6 +85,7 @@ class BurnSession {
       }
 
       final verdict = await verdictFuture;
+      stopwatch.stop();
 
       if (verdict == BurnVerdict.ok) {
         // 设备已确认写入成功：有结束指令才补发（自营有，T11 没有）
@@ -92,6 +102,8 @@ class BurnSession {
         sentHex: sentHex,
         receivedHex: matcher.receivedHex,
         detail: note,
+        echoDropped: matcher.echoDropped,
+        elapsedMs: stopwatch.elapsedMilliseconds,
       );
     } finally {
       await sub.cancel();

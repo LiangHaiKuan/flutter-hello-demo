@@ -24,6 +24,8 @@ class BurnOutcome {
     required this.sentHex,
     this.receivedHex = '',
     this.detail = '',
+    this.echoDropped = 0,
+    this.elapsedMs = 0,
   });
 
   final BurnVerdict verdict;
@@ -36,6 +38,12 @@ class BurnOutcome {
 
   /// 失败时的补充说明。
   final String detail;
+
+  /// 本次被认成「设备回显」而丢掉的包数（诊断用）。
+  final int echoDropped;
+
+  /// 从开始发到出结果用了多久。
+  final int elapsedMs;
 
   bool get isOk => verdict == BurnVerdict.ok;
 
@@ -165,6 +173,28 @@ class BurnProtocol {
   /// 把 SN 里的冒号/空格/横线去掉，只做大写归一（用于"已烧录"判重）。
   static String normalizeCode(String raw) =>
       raw.trim().toUpperCase().replaceAll(RegExp(r'[\s:,\-]'), '');
+
+  /// 整包体检：返回 null = 没问题；否则返回一句人话（给现场看）。
+  ///
+  /// [prefix] 是必须的开头（空 = 不查），[minBytes] 是最少字节数（0 = 不查）。
+  static String? payloadProblem(
+    String hex, {
+    String prefix = '',
+    int minBytes = 0,
+  }) {
+    final h = cleanHex(hex);
+    if (h.isEmpty) return '这一行没有报文（整包列是空的）';
+    if (!isHex(h)) return '整包不是合法十六进制（含非 0-9A-F 字符）';
+    if (minBytes > 0 && h.length ~/ 2 < minBytes) {
+      return '整包只有 ${h.length ~/ 2} 字节，不像一帧完整报文（至少要 $minBytes 字节）';
+    }
+    final p = cleanHex(prefix);
+    if (p.isNotEmpty && !h.startsWith(p)) {
+      final head = h.length <= 8 ? h : h.substring(0, 8);
+      return '整包开头是 $head，不是本系列要求的 $p —— 多半是导错表格或列号指到了别的列';
+    }
+    return null;
+  }
 }
 
 /// ═══════════════════════════════════════════════════════════════════
@@ -182,11 +212,18 @@ class ReplyMatcher {
     required this.judge,
     required this.okReply,
     required this.failReply,
-  });
+    this.sentBytes = const <int>[],
+  }) : _judging = judge == ReplyJudge.signature;
 
   final ReplyJudge judge;
   final String okReply;
   final String failReply;
+
+  /// 本次要发下去的字节，用来识别「设备回显」。
+  ///
+  /// 透明串口模块会把收到的数据原样回吐一遍。回显字节和真实回包走同一条
+  /// 通知通道，如果不认出来，回显里凑巧出现的 `11 11 11` 就会被当成成功。
+  final List<int> sentBytes;
 
   /// 收到的全部字节（为了给现场看"设备到底回了啥"）。
   final List<int> _all = <int>[];
@@ -194,8 +231,28 @@ class ReplyMatcher {
   /// 参与判定的短包累积（exactShort 用）。
   final List<int> _acc = <int>[];
 
+  /// 是否已进入「可以判定」阶段。
+  ///
+  /// exactShort（T11）必须等整包发完才开始认：设备不可能在收全一帧之前
+  /// 就回成功，发之前收到的字节只可能是上一台的残留或回显。
+  bool _judging;
+
+  /// 被认成回显、丢掉的包数（诊断用）。
+  int echoDropped = 0;
+
   /// 设备发来的原始数据全量 hex。
   String get receivedHex => BurnProtocol.bytesToHex(_all);
+
+  /// 当前累积到判定缓存里的内容（诊断用）。
+  String get accHex => BurnProtocol.bytesToHex(_acc);
+
+  bool get judging => _judging;
+
+  /// 正式开始认回包：整包都发出去了，此前的字节一律作废。
+  void beginJudging() {
+    _judging = true;
+    _acc.clear();
+  }
 
   /// 喂一包设备发来的数据；返回 null = 还判不出来（继续等）。
   BurnVerdict? feed(List<int> chunk) {
@@ -208,6 +265,15 @@ class ReplyMatcher {
         okReply: okReply,
         failReply: failReply,
       );
+    }
+
+    // 还没发完：只记录，不判（此时来的都是回显/残留）
+    if (!_judging) return null;
+
+    // 回显：这一包能在「刚发出去的数据」里原样找到 → 不是回包
+    if (_isEcho(chunk)) {
+      echoDropped++;
+      return null;
     }
 
     // exactShort：只累积短包，整段严格相等才算
@@ -243,5 +309,25 @@ class ReplyMatcher {
       ..clear()
       ..addAll(candidate);
     return null;
+  }
+
+  /// 这一包是不是「把我们刚发出去的数据回吐回来」。
+  ///
+  /// 判据：长度 ≥4 字节、且能在 [sentBytes] 里原样找到一段。
+  /// 只对 ≥4 字节的包做，是为了不把 3 字节的 `111111` / `000000` 误吞掉。
+  bool _isEcho(List<int> chunk) {
+    if (sentBytes.isEmpty || chunk.length < 4) return false;
+    final n = chunk.length;
+    for (var i = 0; i + n <= sentBytes.length; i++) {
+      var hit = true;
+      for (var j = 0; j < n; j++) {
+        if (sentBytes[i + j] != chunk[j]) {
+          hit = false;
+          break;
+        }
+      }
+      if (hit) return true;
+    }
+    return false;
   }
 }

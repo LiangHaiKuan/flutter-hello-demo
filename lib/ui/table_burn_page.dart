@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../ble/ble_link.dart';
 import '../burn/burn_config.dart';
 import '../burn/burn_history.dart';
+import '../burn/burn_log.dart';
 import '../burn/burn_mode.dart';
 import '../burn/burn_protocol.dart';
 import '../burn/burn_session.dart';
@@ -94,7 +96,14 @@ class _TableBurnPageState extends State<TableBurnPage> {
     if (last != null) {
       final idx = table.indexOfCodeAny(last, widget.profile.spec.entries);
       if (idx >= 0) {
-        return (idx + 1).clamp(0, table.rowCount - 1);
+        final next = (idx + 1).clamp(0, table.rowCount - 1);
+        // 换过表格 / 记录里那个码在表里出现多次时，idx+1 可能又落在「已烧」的行上
+        // （以前就这样重复烧同一台，设备回的是已烧过的成功，现场看着像没反应）
+        if (!_isBurnedRow(next)) return next;
+        for (var i = next; i < table.rowCount; i++) {
+          if (!_isBurnedRow(i)) return i;
+        }
+        return next;
       }
     }
     for (var i = 0; i < table.rowCount; i++) {
@@ -103,6 +112,13 @@ class _TableBurnPageState extends State<TableBurnPage> {
       if (!BurnHistory.instance.isCodeBurned(view.code)) return i;
     }
     return 0;
+  }
+
+  /// 这一行是不是已经烧过（空行不算已烧）。
+  bool _isBurnedRow(int index) {
+    final view = table.rowView(index, widget.mode);
+    if (view == null || !view.valid) return false;
+    return BurnHistory.instance.isCodeBurned(view.code);
   }
 
   void _scrollToAnchor() {
@@ -176,6 +192,30 @@ class _TableBurnPageState extends State<TableBurnPage> {
   }
 
   // ── 烧录 ──────────────────────────────────────────────────────
+  /// 取字符串尾部 6 个十六进制字符（MAC 尾号）；不是纯 hex 就返回 null。
+  static String? _hexTail(String raw) {
+    final h = BurnProtocol.normalizeCode(raw);
+    if (h.length < 6) return null;
+    final tail = h.substring(h.length - 6);
+    if (!RegExp(r'^[0-9A-F]{6}$').hasMatch(tail)) return null;
+    return tail;
+  }
+
+  /// 这一行的码和当前连接的设备对不上？（只在「名称 = 前缀 + 尾号」的系列里查）
+  ///
+  /// T11 每行烧的整包末尾就是那台设备自己的 MAC，连错设备/导错表格时
+  /// 设备不会认这包，现场看到的就是「发了没反应」。这里提前说一句。
+  String? _deviceMismatch(String rowCode) {
+    if (widget.profile.codeMode != SeriesCodeMode.namePrefixWithTail) {
+      return null;
+    }
+    final rowTail = _hexTail(rowCode);
+    final devTail = _hexTail(widget.deviceName);
+    if (rowTail == null || devTail == null || rowTail == devTail) return null;
+    return '这一行对应的是 …$rowTail，你现在连的是 …$devTail —— '
+        '设备很可能不认这包（连错设备 / 导错表格）。';
+  }
+
   Future<void> _askBurn(BurnRowView row) async {
     if (!row.valid) {
       _toast(row.reason.isEmpty ? '这一行不能烧' : row.reason);
@@ -188,6 +228,7 @@ class _TableBurnPageState extends State<TableBurnPage> {
     final preview = BurnProtocol.prettyHex(row.payloadHex);
     final bytes = preview.isEmpty ? 0 : preview.split(' ').length;
     final tooShort = bytes > 0 && bytes < 5;
+    final mismatch = _deviceMismatch(row.code);
     final go = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -213,6 +254,26 @@ class _TableBurnPageState extends State<TableBurnPage> {
               preview.length > 200 ? '${preview.substring(0, 200)}…' : preview,
               style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
             ),
+            if (mismatch != null) ...[
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.all(9),
+                decoration: BoxDecoration(
+                  color: Theme.of(ctx).colorScheme.errorContainer.withValues(
+                        alpha: 0.5,
+                      ),
+                  borderRadius: BorderRadius.circular(9),
+                ),
+                child: Text(
+                  mismatch,
+                  style: TextStyle(
+                    fontSize: 11,
+                    height: 1.45,
+                    color: Theme.of(ctx).colorScheme.onErrorContainer,
+                  ),
+                ),
+              ),
+            ],
             if (tooShort) ...[
               const SizedBox(height: 10),
               Text(
@@ -241,6 +302,22 @@ class _TableBurnPageState extends State<TableBurnPage> {
     );
     if (go != true) return;
     await _burn(row);
+  }
+
+  /// 每次烧录都记一笔流水（发了什么/收到什么/判定成什么），出问题能对账。
+  Future<void> _logOutcome(String code, BurnOutcome outcome) {
+    return BurnLog.add(
+      seriesId: widget.profile.id,
+      mode: widget.mode.label,
+      device: widget.deviceName,
+      code: code,
+      sentHex: outcome.sentHex,
+      receivedHex: outcome.receivedHex,
+      verdict: outcome.verdictLabel,
+      echoDropped: outcome.echoDropped,
+      elapsedMs: outcome.elapsedMs,
+      note: outcome.detail,
+    );
   }
 
   Future<void> _burn(BurnRowView row) async {
@@ -273,6 +350,7 @@ class _TableBurnPageState extends State<TableBurnPage> {
     }
     if (!mounted) return;
     setState(() => _burning = false);
+    await _logOutcome(row.code, outcome);
 
     if (outcome.isOk) {
       await BurnHistory.instance.markBurned(widget.mode, row.code);
@@ -280,7 +358,7 @@ class _TableBurnPageState extends State<TableBurnPage> {
 
       final msg = '第 ${row.index + 1} 行 ${row.code}\n'
           '发送：${_shortHex(outcome.sentHex)}\n'
-          '回包：${outcome.receivedHex.isEmpty ? '无' : _shortHex(outcome.receivedHex)}';
+          '设备回包：${outcome.receivedHex.isEmpty ? '无' : _shortHex(outcome.receivedHex)}';
       final link = widget.link;
       await link.disconnect();
       if (!mounted) return;
@@ -310,6 +388,13 @@ class _TableBurnPageState extends State<TableBurnPage> {
         title: Text(outcome.verdictLabel),
         content: SelectableText(body.toString()),
         actions: [
+          TextButton(
+            onPressed: () {
+              Clipboard.setData(ClipboardData(text: body.toString()));
+              Navigator.of(ctx).pop();
+            },
+            child: const Text('复制后关闭'),
+          ),
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(),
             child: const Text('关闭'),

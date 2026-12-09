@@ -9,6 +9,7 @@ import '../burn/burn_table.dart';
 import '../config/app_meta.dart';
 import '../series/series_profile.dart';
 import 'burn_history_page.dart';
+import 'burn_log_page.dart';
 import 'burn_scan_page.dart';
 
 /// ═══════════════════════════════════════════════════════════════════
@@ -209,6 +210,15 @@ class _BurnMethodPageState extends State<BurnMethodPage> {
         surfaceTintColor: Colors.transparent,
         actions: [
           IconButton(
+            tooltip: '烧录日志（排查偶发失败用）',
+            onPressed: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const BurnLogPage()),
+              );
+            },
+            icon: const Icon(Icons.receipt_long),
+          ),
+          IconButton(
             tooltip: '烧录记录',
             onPressed: () {
               Navigator.of(context).push(
@@ -317,20 +327,30 @@ class _BurnMethodPageState extends State<BurnMethodPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _ColField(
-          label: spec.snColLabel,
-          hint: cfg.snColLetter,
-          controller: _snColCtrl,
-          accent: accent,
-          onDone: () => _applyColumn(isSn: true),
-        ),
-        const SizedBox(height: 7),
-        _ColField(
-          label: spec.hexColLabel,
-          hint: cfg.hexColLetter,
-          controller: _hexColCtrl,
-          accent: accent,
-          onDone: () => _applyColumn(isSn: false),
+        // 老布局：左右两栏，标题在上、输入框在下；框做小一点，不抢眼
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: _ColField(
+                label: spec.snColLabel,
+                hint: cfg.snColLetter,
+                controller: _snColCtrl,
+                accent: accent,
+                onDone: () => _applyColumn(isSn: true),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: _ColField(
+                label: spec.hexColLabel,
+                hint: cfg.hexColLetter,
+                controller: _hexColCtrl,
+                accent: accent,
+                onDone: () => _applyColumn(isSn: false),
+              ),
+            ),
+          ],
         ),
         const SizedBox(height: 10),
         _ColStat(
@@ -919,63 +939,56 @@ class _ColField extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
-    return Container(
-      padding: const EdgeInsets.only(left: 11, right: 6, top: 4, bottom: 4),
-      decoration: BoxDecoration(
-        color: cs.surfaceContainerHighest.withValues(alpha: 0.5),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: accent.withValues(alpha: 0.32)),
-      ),
-      // 一行搞定：左边标签、右边一个小方框（原来是两个大框，太抢眼）
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.bodySmall?.copyWith(color: cs.onSurface),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.labelSmall?.copyWith(color: cs.outline),
+        ),
+        const SizedBox(height: 5),
+        // 小方框就够了：一个列字母，框大了反而占地方
+        SizedBox(
+          width: 66,
+          height: 38,
+          child: TextField(
+            controller: controller,
+            textCapitalization: TextCapitalization.characters,
+            textAlign: TextAlign.center,
+            textAlignVertical: TextAlignVertical.center,
+            maxLength: 2,
+            style: TextStyle(
+              fontSize: 15,
+              height: 1.0,
+              fontWeight: FontWeight.w700,
+              color: accent,
             ),
-          ),
-          SizedBox(
-            width: 48,
-            child: TextField(
-              controller: controller,
-              textCapitalization: TextCapitalization.characters,
-              textAlign: TextAlign.center,
-              maxLength: 2,
-              style: TextStyle(
-                fontSize: 15,
-                height: 1.1,
-                fontWeight: FontWeight.w700,
-                color: accent,
+            decoration: InputDecoration(
+              hintText: hint,
+              counterText: '',
+              isDense: true,
+              filled: true,
+              fillColor: cs.surfaceContainerHighest.withValues(alpha: 0.45),
+              contentPadding: EdgeInsets.zero,
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(9),
+                borderSide: BorderSide(color: accent.withValues(alpha: 0.4)),
               ),
-              decoration: InputDecoration(
-                hintText: hint,
-                counterText: '',
-                isDense: true,
-                filled: true,
-                fillColor: cs.surface,
-                contentPadding:
-                    const EdgeInsets.symmetric(horizontal: 4, vertical: 7),
-                enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(8),
-                  borderSide: BorderSide(color: accent.withValues(alpha: 0.4)),
-                ),
-                focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(8),
-                  borderSide: BorderSide(color: accent, width: 1.6),
-                ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(9),
+                borderSide: BorderSide(color: accent, width: 1.6),
               ),
-              onSubmitted: (_) => onDone(),
-              onTapOutside: (_) {
-                FocusScope.of(context).unfocus();
-                onDone();
-              },
             ),
+            onSubmitted: (_) => onDone(),
+            onTapOutside: (_) {
+              FocusScope.of(context).unfocus();
+              onDone();
+            },
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }

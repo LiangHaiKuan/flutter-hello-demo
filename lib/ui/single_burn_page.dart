@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../ble/ble_link.dart';
 import '../burn/burn_config.dart';
 import '../burn/burn_history.dart';
+import '../burn/burn_log.dart';
 import '../burn/burn_mode.dart';
 import '../burn/burn_protocol.dart';
 import '../burn/burn_session.dart';
@@ -206,6 +207,19 @@ class _SingleBurnPageState extends State<SingleBurnPage> {
     final outcome = await BurnSession(widget.link).burn(payload);
     if (!mounted) return;
     setState(() => _burning = false);
+    // 每次烧录都留一条流水，出问题能对账
+    await BurnLog.add(
+      seriesId: widget.profile.id,
+      mode: widget.mode.label,
+      device: widget.deviceName,
+      code: code,
+      sentHex: outcome.sentHex,
+      receivedHex: outcome.receivedHex,
+      verdict: outcome.verdictLabel,
+      echoDropped: outcome.echoDropped,
+      elapsedMs: outcome.elapsedMs,
+      note: outcome.detail,
+    );
 
     if (outcome.isOk) {
       await BurnHistory.instance.markBurned(widget.mode, code);
@@ -214,7 +228,7 @@ class _SingleBurnPageState extends State<SingleBurnPage> {
 
       final msg = '号码 $code\n'
           '发送：${_shortHex(outcome.sentHex)}\n'
-          '回包：${outcome.receivedHex.isEmpty ? '无' : _shortHex(outcome.receivedHex)}';
+          '设备回包：${outcome.receivedHex.isEmpty ? '无' : _shortHex(outcome.receivedHex)}';
 
       // 查表模式：保持连接，留在原页接着烧
       if (cfg.spec.keepConnected) {
@@ -272,6 +286,13 @@ class _SingleBurnPageState extends State<SingleBurnPage> {
         title: Text(outcome.verdictLabel),
         content: SelectableText(body.toString()),
         actions: [
+          TextButton(
+            onPressed: () {
+              Clipboard.setData(ClipboardData(text: body.toString()));
+              Navigator.of(ctx).pop();
+            },
+            child: const Text('复制后关闭'),
+          ),
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(),
             child: const Text('关闭'),

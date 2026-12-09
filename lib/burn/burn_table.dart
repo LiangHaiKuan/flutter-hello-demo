@@ -251,6 +251,22 @@ class BurnTable extends ChangeNotifier {
           reason: '${cfg.hexColLetter} 列不是合法十六进制',
         );
       }
+      // 报文体检：导错表格 / 列号指偏时，这一列取出来的根本不是本系列报文。
+      // 发下去设备只会毫无反应，现场还以为「有时候烧不了」—— 当场拦下来更好。
+      final problem = BurnProtocol.payloadProblem(
+        payloadHex,
+        prefix: cfg.spec.payloadPrefix,
+        minBytes: cfg.spec.minPayloadBytes,
+      );
+      if (problem != null) {
+        return BurnRowView(
+          index: index,
+          code: code,
+          payloadHex: payloadHex,
+          valid: false,
+          reason: problem,
+        );
+      }
       return BurnRowView(
         index: index,
         code: code,
