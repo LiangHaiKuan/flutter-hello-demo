@@ -497,15 +497,16 @@ class BurnTable extends ChangeNotifier {
       }
     }
     if (hit == null) return null;
+    // archive 3.x：content 是 dynamic（解压后的 Uint8List）；
+    // archive 4.x：content 是 Uint8List?。两种都按 List<int> 取，
+    // 不用 readBytes()（3.x 里没有这个方法）。
+    final content = hit.content;
     List<int>? bytes;
-    try {
-      bytes = hit.readBytes();
-    } catch (_) {
-      bytes = null;
+    if (content is List<int>) {
+      bytes = content;
+    } else if (content is String) {
+      bytes = utf8.encode(content);
     }
-    bytes ??= (hit.content is List<int>)
-        ? (hit.content as List<int>)
-        : null;
     if (bytes == null) return null;
     return utf8.decode(bytes, allowMalformed: true);
   }
