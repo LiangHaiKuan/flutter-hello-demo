@@ -1,137 +1,131 @@
-# 设备工具基座（main = 底座）
+# SN 烧录（蓝牙 SM 码烧录）
 
-这是所有设备工具的**底座**，不打具体业务。盖楼方式：
+从 `main`（设备工具基座）拉出的分支，专门做 **SN 码烧录**。
+
+一条链路：
 
 ```
-一楼大堂  lib/ui/series_select_page.dart
-          └─ 选系列（A4 / T11 / C3 / R4-5 / R4-7 / T15 / 通用）
-                 │
-                 ▼
-房间      lib/ui/series_workbench_page.dart   ← 每个系列进来都是这三层
-          ├─ ① 扫码输入   ← 确定的，黑箱（lib/scan_input）
-          ├─ ② 蓝牙连接   ← 确定的，统一走 lib/ble（按各系列广播规则找人）
-          └─ ③ 业务区     ← 待装修，入口在 lib/ui/series_panel_registry.dart
+选系列 → 选烧录方法 → 搜蓝牙 → 连上 → 拼包下发 → 等回包 → 成功补结束指令 → 断开 → 回搜索页
 ```
 
-**底座只做三件确定的事：选系列、输入码、连蓝牙。**
-各系列「连上之后干什么」全部留给 ③ 号容器，装一个系列不影响别的系列。
+不含 OTA、不含批量下发指令，只做烧录。
+
+分支：`蓝牙sm码烧录`。仓库**不带 `android/` 目录**，安卓骨架由云端按当前 Flutter 版本生成。
 
 ---
 
-## 一、代码地图
+## 一、楼层结构
 
-| 目录 / 文件 | 职责 | 什么时候需要改 |
+| 楼层 | 内容 |
+|---|---|
+| 一楼 | 选系列：`自营系列` / `T11 系列` 可用；C3 / R4-5 / R4-7 / T15 显示「占坑待开发」 |
+| 二楼 | 烧录首页（自营与 T11 内容一致）：① 三个烧录入口 ② 列配置 ③ 表格 ④ 烧录数据 ⑤ 服务和特征 ⑥ 高级（指令） |
+| 三楼 | 蓝牙搜索：名称包含 + 信号下限 + 设备列表 + 连接 |
+| 四楼 | 烧录界面：单个号码 / 表格（SN / HEX） |
+
+两个可用系列**走同一套烧录流程**，只是卡片名字和配色不同（现场按型号认）。
+
+## 二、三种烧录入口
+
+| 入口 | 数据从哪来 | 怎么发 |
 |---|---|---|
-| `lib/series/series_profile.dart` | 系列模型：广播匹配规则、连接协议 | 需要新匹配方式时（加一个 `BleMatchRule` 子类） |
-| `lib/series/series_registry.dart` | **系列清单**（一楼展示什么） | 增删系列、改某系列的广播过滤 → 只改这里 |
-| `lib/ble/ble_scan.dart` | 扫描 + 按系列规则过滤广播包 | 基本不用改 |
-| `lib/ble/ble_link.dart` | 统一连接：连上 → 发现服务 → 建读写通道 | 基本不用改 |
-| `lib/ble/ble_permissions.dart` | 蓝牙/定位权限申请 | 基本不用改 |
-| `lib/scan_input/` | 扫码输入黑箱（相机、黑白名单、配置持久化） | 扫码规则要动时才看 |
-| `lib/ui/series_select_page.dart` | 一楼：选系列 | 换个长相时 |
-| `lib/ui/series_workbench_page.dart` | 房间：① ② ③ 三层壳子 | 加公共容器时 |
-| `lib/ui/series_panel_registry.dart` | **★ 装修入口（各系列业务）** | 每次开发业务都改这里 |
+| 单个号码烧录 | 手工输入或相机扫码填一个 SN | 固定头 + SN 的 ASCII（自己拼包） |
+| 表格烧录（SN） | 表格 **B 列**（默认）取 SM 码 | 固定头 + SN 的 ASCII（自己拼包） |
+| 表格烧录（HEX） | 表格 **D 列**（默认）取整包 | 表格内容已组装好，原样下发 |
 
----
+> 一张表格两套列配置，改列号不用重新导表（解析时整行都留着）。
 
-## 二、加一个新系列（3 步，其它文件不用动）
+## 三、烧录协议
 
-在 `lib/series/series_registry.dart` 的 `kSeriesList` 里加一条：
+```
+发：FF 55 AA 10 F4 + ASCII(SN)
+    SN 2603190102400001
+ →  FF55AA10F432363033313930313032343030303031   （21 字节）
 
-```dart
-SeriesProfile(
-  id: 'X9',                              // 英文/数字，日志和记录目录用
-  displayName: 'X9 系列',
-  description: 'X9 · 扫码输入 SM 码',
-  icon: Icons.sensors,
-  accent: Color(0xFF2E7D32),
-  codeMode: SeriesCodeMode.namePrefixWithTail,  // 码怎么变成设备
-  defaultRule: NamePrefixRule('X9-'),           // 手动扫描时怎么认设备
-  smPrefix: 'C2010B',                           // SM 码前缀（归一化尾号用）
-  bleNamePrefix: 'X9-',                         // 蓝牙名前缀
-),
+设备回成功：FF 55 AA 01 F4 01 FF 55 AA 00 2F
+设备回失败：FF 55 AA 01 F4 00 FF 55 AA 00 2F
+            ↑ 只差第 6 个字节（01 / 00）
+
+成功后补发：FF 55 AA 02 90 01 00     然后立刻断开，回搜索页
 ```
 
-扫完码就能按规则找人，连上就有读写通道 —— **业务区此时还是「待装修」占位**。
+**判定规则**：只比回包的**前 6 字节**（`FF55AA01F4` + `01/00`）。
+设备分包回、只回短包都能立刻判出来，不用等 14 字节收全。
 
-`codeMode` 四种：
+以上全部写在「⑥ 高级」里，默认值就是上表；改错了会烧不成功，所以默认折叠。
 
-| codeMode | 含义 | 典型系列 |
-|---|---|---|
-| `noCode` | 不用码，扫描列表人工勾选 | 通用系列 |
-| `codeInBroadcast` | 码藏在广播包（manufacturerData）里 | 自营 SN 码系列 |
-| `namePrefixWithTail` | 蓝牙名 = 固定前缀 + 码的尾号 | T11（`InnAIO-`） |
-| `nameIsCode` | 蓝牙名就是码本身 | C3 工牌 |
+## 四、服务和特征（默认 Nordic UART）
 
----
+| 项 | UUID |
+|---|---|
+| 服务 | `6e400001-b5a3-f393-e0a9-e50e24dcca9e` |
+| RX（发送） | `6e400002-b5a3-f393-e0a9-e50e24dcca9e` |
+| TX（通知） | `6e400003-b5a3-f393-e0a9-e50e24dcca9e` |
 
-## 三、给某个系列装修业务区（1 步）
+连接时是**严格匹配**：配了 UUID 就按它找，找不到直接报「无法找到该服务和特征」，
+不会偷偷用别的特征发数据。
 
-只改 `lib/ui/series_panel_registry.dart`：
+## 五、表格约定
 
-```dart
-Widget? buildSeriesPanel(BuildContext context, SeriesSession session) {
-  switch (session.profile.id) {
-    case 'A4':
-      return const A4OtaPanel();     // 你自己的界面
-    default:
-      return null;                   // null = 显示「待装修」占位
-  }
-}
+- CSV，**首行当表头跳过**，空行跳过，只按逗号切（和生产表格一致，不支持引号内逗号）；
+- 列从 A 开始算，默认 `SM 码 = B 列`、`HEX = D 列`，界面上可改；
+- 表头中文是 GBK 也能用：中文会乱码，但 B/D 列的数据是 ASCII，取列不受影响；
+- 导入后会在应用目录复制一份（`SNBURN/last_table.csv`），原文件移走也不影响；
+- 内置 6 行示例表格，装完就能点开看格式。
+
+## 六、烧录记录
+
+- 每烧成功一个码记一条（`SNBURN/history.json`，最多 5000 条）；
+- 表格里已烧过的行**标灰 + 划掉**，点不了「烧录」；
+- 删掉记录 = 这个码恢复可烧（换批次时很实用）；
+- 支持「清空全部」。
+
+## 七、目录
+
+```
+lib/
+  main.dart                      入口（SN烧录）
+  config/app_meta.dart           版本号 + 更新记录（发版两处一起改）
+  series/
+    series_profile.dart          系列档案（广播规则 / GATT 通道）
+    series_registry.dart         系列列表（可用 / 占坑）
+  ble/
+    ble_link.dart                连接 + 通道 + 收发流
+    ble_scan.dart                扫描 + 过滤（名称 / 信号）
+    ble_permissions.dart         蓝牙权限
+  burn/
+    burn_config.dart             列号 / UUID / 指令 / 收发参数 + 落盘
+    burn_protocol.dart           拼包 / 分包 / 回包判定（纯函数）
+    burn_session.dart            一次烧录动作（发 → 判 → 补结束指令）
+    burn_table.dart              CSV 解析 + 导入 + 行视图
+    burn_history.dart            烧录记录
+    burn_mode.dart               三种入口枚举
+  ui/
+    series_select_page.dart      一楼
+    burn_method_page.dart        二楼
+    burn_scan_page.dart          三楼
+    single_burn_page.dart        四楼：单个号码
+    table_burn_page.dart         四楼：表格（SN / HEX）
+    burn_history_page.dart       烧录数据
+    widgets/                     SectionCard / BurnCard / DeviceBar
+  scan_input/                    扫码黑箱（相机扫码，单个号码烧录用）
+ci/
+  icon/ic_launcher_{48..192}.png 应用图标（SN / 烧录 两行两字）
+  icon_candidates/9_SN烧录_蓝渐变.png  图标母版
+  inject_android.py              签名 / R8 / ABI / 蓝牙+相机权限注入
+  ble-release.jks                固定发布签名（别删，删了要重装）
 ```
 
-`SeriesSession` 里能拿到：
+## 八、云编译 + 装机
 
-| 字段 | 内容 |
+| 步骤 | 做什么 |
 |---|---|
-| `session.profile` | 本系列档案（id / 协议参数 / 匹配规则） |
-| `session.codes` | ① 扫码输入返回的码，一行一个 |
-| `session.link` | ② 建好的蓝牙通道 |
+| 1 | 推送到 `蓝牙sm码烧录` 分支 |
+| 2 | GitHub → Actions → **Build SN Burn APK**（约 6~10 分钟） |
+| 3 | 下载 Artifacts 里的 `sn-burn-release-apk`，解压得 `app-release.apk` |
+| 4 | 把 APK 拖到 `2-安装APK.bat` 上安装 |
+| 5 | 双击 `1-查看日志.bat` 看日志 |
 
-发数据 / 收数据：
+包名 `com.lhk.sn_burn`，和「蓝牙批量下发指令」(`com.lhk.ble_batch_send`) 不同，**两个 App 可以共存**。
 
-```dart
-// 发
-await session.link.write([0xFF, 0x55, 0xAA, 0x05, 0x93]);
-// 收（已按包吐出，拼帧自己处理）
-session.link.inbound.listen((bytes) {
-  debugPrint('收到 ${bytes.length} 字节');
-});
-// 状态
-session.link.isReady        // 通道是否可用
-session.link.statusText     // 已连接 / 未连接 …
-```
-
-连上之后走哪套 GATT 通道由 `SeriesProtocol` 决定（默认全线 NUS 串口
-`6e400001/2/3`），真有差异时改 `SeriesProfile.protocol` 即可。
-
----
-
-## 四、当前状态（哪些是确定件、哪些是占位）
-
-| 项 | 状态 |
-|---|---|
-| 一楼选系列 | ✅ 完成 |
-| ① 扫码输入（相机 / 黑白名单 / 配置持久化） | ✅ 完成，直接可用 |
-| ② 蓝牙扫描 + 按系列广播过滤 | ✅ 完成（各系列规则见 `series_registry.dart`） |
-| ② 连接 + 服务发现 + 读写通道 | ✅ 完成（协议统一 NUS，MTU 247） |
-| ③ 业务区 | ⬜ 空占位，等一个个装 |
-
-**待补**：各系列 `defaultRule` 现在是「按蓝牙名关键字」的占位，
-抓一台真实广播包后换成更准的规则（`BroadcastContainsRule` / `BroadcastServiceRule`），
-位置都在 `series_registry.dart`，注释里标了 TODO。
-
----
-
-## 五、编译出包（本机不用装 Flutter）
-
-推 `main` → GitHub Actions 自动跑：
-
-| 步骤 | 说明 |
-|---|---|
-| `flutter create` | 现场生成 android 工程（仓库不带 android/） |
-| `ci/inject_android.py` | 注入固定签名 + R8 + ABI 过滤（arm/arm64，去掉 x86）+ **蓝牙权限** |
-| `flutter build apk --release` | release 通用包，体积 ≈ 50MB |
-
-产物：Actions → 最新绿勾 → Artifacts → `device-base-release-apk`。
-本机想装手机看日志，用仓库里的 `1-查看日志.bat` / `2-安装APK.bat`。
+发版：`lib/config/app_meta.dart` 与 `pubspec.yaml` 的版本号两处一起改，`versionCode` 只加不减。

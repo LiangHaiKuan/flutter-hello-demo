@@ -1,24 +1,44 @@
 import 'package:flutter/material.dart';
 
+import '../config/app_meta.dart';
 import '../series/series_profile.dart';
 import '../series/series_registry.dart';
-import 'series_workbench_page.dart';
+import 'burn_method_page.dart';
 
 /// ═══════════════════════════════════════════════════════════════════
 /// 一楼大厅：选系列。
 ///
-/// 每个系列 = 一栋楼里的一个房间；房间里的装修各不相同，
-/// 但楼体（扫码输入 + 蓝牙连接）是同一个，所以进哪个房间流程都一样。
-///
-/// 选完用 pushReplacement 进去，返回键直接回系统（不回到选择页），
-/// 避免现场「点了返回还在半步空转」的迷惑状态。
+/// - 可用的系列（自营 / T11）点进去 = 三种烧录入口；
+/// - 占坑系列照样列出来，点一下弹「暂未开发」，不进烧录流程；
+/// - 选完用 pushReplacement，返回键直接退出 App（不回到半步空转）。
 /// ═══════════════════════════════════════════════════════════════════
 class SeriesSelectPage extends StatelessWidget {
   const SeriesSelectPage({super.key});
 
-  void _enter(BuildContext context, SeriesProfile series) {
+  Future<void> _enter(BuildContext context, SeriesProfile series) async {
+    if (!series.available) {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text('${series.displayName} · 待开发'),
+          content: const Text(
+            '这个系列还没有适配烧录流程。\n\n'
+            '当前只有「自营系列」和「T11 系列」能烧，'
+            '其余系列先把位置留在这里，等做了再开放。',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('知道了'),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
+    if (!context.mounted) return;
     Navigator.of(context).pushReplacement(
-      MaterialPageRoute(builder: (_) => SeriesWorkbenchPage(profile: series)),
+      MaterialPageRoute(builder: (_) => BurnMethodPage(profile: series)),
     );
   }
 
@@ -30,9 +50,35 @@ class SeriesSelectPage extends StatelessWidget {
     return Scaffold(
       body: SafeArea(
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(18, 28, 18, 24),
+          padding: const EdgeInsets.fromLTRB(18, 26, 18, 24),
           children: [
-            Icon(Icons.layers, size: 40, color: cs.primary),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Container(
+                  width: 46,
+                  height: 46,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    gradient: const LinearGradient(
+                      colors: [Color(0xFF2196F3), Color(0xFF0D47A1)],
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                    ),
+                    borderRadius: BorderRadius.circular(13),
+                  ),
+                  child: const Text(
+                    'SN',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 17,
+                      fontWeight: FontWeight.w800,
+                      height: 1.0,
+                    ),
+                  ),
+                ),
+              ],
+            ),
             const SizedBox(height: 10),
             Text(
               '选择产品系列',
@@ -42,12 +88,11 @@ class SeriesSelectPage extends StatelessWidget {
             ),
             const SizedBox(height: 6),
             Text(
-              '各系列广播包不同，先选系列再干活。\n扫码输入与蓝牙连接是所有系列共用的底座',
+              '不同系列的烧录指令不一样，先选本次要烧的系列',
               textAlign: TextAlign.center,
-              style:
-                  theme.textTheme.bodySmall?.copyWith(color: cs.outline),
+              style: theme.textTheme.bodySmall?.copyWith(color: cs.outline),
             ),
-            const SizedBox(height: 22),
+            const SizedBox(height: 20),
             for (final series in kSeriesList) ...[
               _SeriesCard(
                 series: series,
@@ -55,21 +100,8 @@ class SeriesSelectPage extends StatelessWidget {
               ),
               const SizedBox(height: 10),
             ],
-            const SizedBox(height: 8),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(Icons.info_outline, size: 14, color: cs.outline),
-                const SizedBox(width: 4),
-                Flexible(
-                  child: Text(
-                    '选错系列？把 App 彻底关掉重新打开即可重选',
-                    style: theme.textTheme.bodySmall
-                        ?.copyWith(color: cs.outline),
-                  ),
-                ),
-              ],
-            ),
+            const SizedBox(height: 10),
+            const _VersionFooter(),
           ],
         ),
       ),
@@ -87,10 +119,13 @@ class _SeriesCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
-    final accent = series.accent;
+    final available = series.available;
+    final accent = available ? series.accent : Colors.blueGrey.shade400;
 
     return Material(
-      color: cs.surface,
+      color: available
+          ? cs.surface
+          : cs.surfaceContainerHighest.withValues(alpha: 0.45),
       borderRadius: BorderRadius.circular(16),
       child: InkWell(
         borderRadius: BorderRadius.circular(16),
@@ -99,7 +134,11 @@ class _SeriesCard extends StatelessWidget {
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: accent.withValues(alpha: 0.35)),
+            border: Border.all(
+              color: available
+                  ? accent.withValues(alpha: 0.35)
+                  : cs.outlineVariant,
+            ),
           ),
           child: Row(
             children: [
@@ -108,10 +147,14 @@ class _SeriesCard extends StatelessWidget {
                 height: 42,
                 alignment: Alignment.center,
                 decoration: BoxDecoration(
-                  color: accent.withValues(alpha: 0.12),
+                  color: accent.withValues(alpha: available ? 0.12 : 0.08),
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: Icon(series.icon, size: 24, color: accent),
+                child: Icon(
+                  available ? series.icon : Icons.construction,
+                  size: 23,
+                  color: accent,
+                ),
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -123,8 +166,10 @@ class _SeriesCard extends StatelessWidget {
                         Flexible(
                           child: Text(
                             series.displayName,
-                            style: theme.textTheme.titleMedium
-                                ?.copyWith(fontWeight: FontWeight.w600),
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w600,
+                              color: available ? null : cs.onSurfaceVariant,
+                            ),
                           ),
                         ),
                         const SizedBox(width: 8),
@@ -154,9 +199,72 @@ class _SeriesCard extends StatelessWidget {
                   ],
                 ),
               ),
-              Icon(Icons.chevron_right, color: accent.withValues(alpha: 0.7)),
+              Icon(
+                available ? Icons.chevron_right : Icons.lock_clock,
+                color: accent.withValues(alpha: 0.75),
+              ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 底部版本号（点一下看更新记录）。
+class _VersionFooter extends StatelessWidget {
+  const _VersionFooter();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+
+    return Center(
+      child: TextButton.icon(
+        onPressed: () {
+          showDialog<void>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              title: Text('$kAppName v$kAppVersionName（build $kAppVersionCode）'),
+              content: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (final rel in kAppReleases) ...[
+                      Text(
+                        rel.versionLine,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                          color: cs.primary,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      for (final item in rel.items)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 3),
+                          child: Text('· $item',
+                              style: theme.textTheme.bodySmall),
+                        ),
+                      const SizedBox(height: 8),
+                    ],
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(ctx).pop(),
+                  child: const Text('关闭'),
+                ),
+              ],
+            ),
+          );
+        },
+        icon: const Icon(Icons.info_outline, size: 15),
+        label: Text(
+          'v$kAppVersionName · 更新记录',
+          style: theme.textTheme.bodySmall?.copyWith(color: cs.outline),
         ),
       ),
     );

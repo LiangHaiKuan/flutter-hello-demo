@@ -21,9 +21,30 @@ enum BleLinkState { idle, connecting, discovering, ready, failed }
 ///   - `link.inbound.listen(...)` 收。
 /// 断线、切设备、异常清理都在这层做完。
 class BleLink extends ChangeNotifier {
-  BleLink(this.profile);
+  BleLink(this.profile, {SeriesProtocol? protocol, this.strictChannels = false})
+      : _protocol = protocol ?? profile.protocol;
 
   final SeriesProfile profile;
+
+  /// 当前使用的 GATT 通道。默认取系列档案里的协议，
+  /// 业务层可以在连接前用 [setProtocol] 换成现场配置的 UUID。
+  SeriesProtocol _protocol;
+  SeriesProtocol get protocol => _protocol;
+
+  /// true = UUID 找不到就报错（现场配了 UUID 就必须按它来，不能瞎猜别的特征）；
+  /// false = 找不到就退化为第一个可写/可通知特征（基座原来的宽松行为）。
+  final bool strictChannels;
+
+  /// 换一套 GATT 通道（只在没连接时生效，避免连到一半改配置）。
+  void setProtocol(SeriesProtocol next) {
+    if (_state == BleLinkState.connecting ||
+        _state == BleLinkState.discovering ||
+        _state == BleLinkState.ready) {
+      return;
+    }
+    _protocol = next;
+    notifyListeners();
+  }
 
   BleLinkState _state = BleLinkState.idle;
   BleLinkState get state => _state;
@@ -118,7 +139,7 @@ class BleLink extends ChangeNotifier {
 
     // MTU 申请失败不影响收发，静默忽略
     try {
-      await target.requestMtu(profile.protocol.requestMtu);
+      await target.requestMtu(_protocol.requestMtu);
     } catch (_) {}
 
     List<BluetoothService> services;
@@ -133,6 +154,13 @@ class BleLink extends ChangeNotifier {
 
     _serviceCount = services.length;
     _locateChannels(services);
+
+    if (strictChannels && (_writeChar == null || _notifyChar == null)) {
+      _error = '无法找到该服务和特征（检查「服务和特征」里的 UUID 是否和设备一致）';
+      await _teardown();
+      _setState(BleLinkState.failed);
+      return false;
+    }
 
     if (_notifyChar != null) {
       try {
@@ -181,9 +209,10 @@ class BleLink extends ChangeNotifier {
     _setState(BleLinkState.idle);
   }
 
-  /// 按协议定位写入/通知通道；协议里的 UUID 找不到就退化为第一个可用特征。
+  /// 按协议定位写入/通知通道；[strictChannels] 为 false 时，
+  /// 协议里的 UUID 找不到就退化为第一个可用特征。
   void _locateChannels(List<BluetoothService> services) {
-    final protocol = profile.protocol;
+    final protocol = _protocol;
     BluetoothCharacteristic? write;
     BluetoothCharacteristic? notify;
 
@@ -198,8 +227,10 @@ class BleLink extends ChangeNotifier {
       }
     }
 
-    write ??= _firstWritable(services);
-    notify ??= _firstNotifiable(services);
+    if (!strictChannels) {
+      write ??= _firstWritable(services);
+      notify ??= _firstNotifiable(services);
+    }
 
     _writeChar = write;
     _notifyChar = notify;

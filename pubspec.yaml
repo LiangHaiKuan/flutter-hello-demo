@@ -1,5 +1,5 @@
-name: hello_demo
-description: "设备工具基座：一楼选系列，房间内 扫码输入 + 蓝牙连接 + 业务区"
+name: sn_burn
+description: "SN 烧录：自营 / T11 系列 · 单个号码 / 表格(SN) / 表格(HEX) 三种烧录入口"
 publish_to: 'none'
 version: 1.0.0+1
 
@@ -14,15 +14,15 @@ dependencies:
   flutter_blue_plus: ^1.36.8
 
   # 扫码输入模块
-  # 相机扫码（ML Kit 条码，离线识别）
+  # 相机扫码（ML Kit 条码，离线识别）—— 单个号码烧录的相机按钮
   mobile_scanner: ^7.0.1
   # 相机 / 蓝牙运行时权限
   permission_handler: ^12.0.1
-  # 配置 / 黑白名单持久化
+  # 配置 / 烧录记录持久化
   path_provider: ^2.1.4
   # 扫码成功提示音
   audioplayers: ^6.1.0
-  # 白名单 TXT 文件导入
+  # 表格 CSV 导入
   file_picker: ^10.3.3
 
 dev_dependencies:

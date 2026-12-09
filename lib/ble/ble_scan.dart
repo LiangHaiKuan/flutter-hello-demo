@@ -60,6 +60,28 @@ class BleScanController extends ChangeNotifier {
   /// 当前生效的过滤规则（扫码连时会被「按码生成的规则」覆盖）。
   BleMatchRule get activeRule => _rule ?? profile.defaultRule;
 
+  // ── 现场手动过滤（SN 烧录的搜索页用：名称包含 + 信号下限）──────
+
+  String _nameKeyword = '';
+  int _minRssi = -100;
+
+  /// 蓝牙名称必须包含的关键字（空 = 不按名字过滤）。
+  String get nameKeyword => _nameKeyword;
+
+  /// 信号强度下限（dBm，越大越严）。
+  int get minRssi => _minRssi;
+
+  /// 改过滤条件：清空已扫到的列表，免得旧结果留在界面上误导人。
+  void setFilter({String? nameKeyword, int? minRssi}) {
+    final nextName = nameKeyword?.trim() ?? _nameKeyword;
+    final nextRssi = minRssi ?? _minRssi;
+    if (nextName == _nameKeyword && nextRssi == _minRssi) return;
+    _nameKeyword = nextName;
+    _minRssi = nextRssi;
+    _found.clear();
+    notifyListeners();
+  }
+
   /// 候选设备，信号强的排前面。
   List<ScanCandidate> get candidates {
     final list = _found.values.toList()
@@ -142,8 +164,15 @@ class BleScanController extends ChangeNotifier {
 
     for (final result in results) {
       if (!rule.matches(result)) continue;
+      final name = result.device.platformName.trim();
+      // 没名字的设备现场没法认，直接不列（和旧 App 的搜索页一致）
+      if (name.isEmpty) continue;
+      if (_nameKeyword.isNotEmpty &&
+          !name.toUpperCase().contains(_nameKeyword.toUpperCase())) {
+        continue;
+      }
+      if (result.rssi < _minRssi) continue;
       final mac = result.device.remoteId.str;
-      final name = result.device.platformName;
       final old = _found[mac];
       if (old == null) {
         _found[mac] =

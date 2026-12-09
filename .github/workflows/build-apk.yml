@@ -1,10 +1,9 @@
-name: Build APK
+name: Build SN Burn APK
 
-# 触发方式：推送到 main 分支，或在网页上手动点 "Run workflow"
-# 2026-12：只出 release 通用包（arm + arm64），不再出 debug 全架构包（167MB → 目标 ≤50MB）
+# 触发：推送到「蓝牙sm码烧录」分支，或在网页 Actions 里手动 Run workflow
 on:
   push:
-    branches: [ main ]
+    branches: [ "蓝牙sm码烧录" ]
   workflow_dispatch:
 
 jobs:
@@ -31,19 +30,36 @@ jobs:
       - name: 查看版本
         run: flutter --version
 
+      # 本仓库不带 android/ 目录：由云端按当前 Flutter 版本生成骨架，
+      # 从根上避开「本机 Gradle 版本和 Flutter 不匹配」的老问题。
       - name: 生成安卓工程（与当前 Flutter 版本匹配）
-        run: flutter create --platforms=android --org com.lhk --project-name hello_demo .
+        run: flutter create --platforms=android --org com.lhk --project-name sn_burn .
 
       - name: 设置 APP 显示名
-        run: sed -i 's/android:label="hello_demo"/android:label="设备基座"/' android/app/src/main/AndroidManifest.xml
+        run: sed -i 's/android:label="sn_burn"/android:label="SN烧录"/' android/app/src/main/AndroidManifest.xml
+
+      # 应用图标：ci/icon/ 里 5 个尺寸覆盖模板图标（SN / 烧录 两行两字）
+      - name: 覆盖应用图标
+        run: |
+          set -e
+          for pair in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
+            dens="${pair%%:*}"
+            px="${pair##*:}"
+            src="ci/icon/ic_launcher_${px}.png"
+            dst="android/app/src/main/res/mipmap-${dens}/ic_launcher.png"
+            if [ -f "$src" ]; then
+              cp "$src" "$dst"
+              echo "icon -> $dst"
+            fi
+          done
 
       - name: 提升 compileSdk 至 36（新插件要求）
         run: |
           sed -i 's/flutter.compileSdkVersion/36/g' android/app/build.gradle || true
           sed -i 's/flutter.compileSdkVersion/36/g' android/app/build.gradle.kts || true
 
-      # 固定发布签名 + R8 收缩 + ABI 过滤（只留 arm / arm64，模拟器架构不要）
-      - name: 注入发布签名 / R8 收缩 / ABI 过滤 / 蓝牙权限
+      # 固定发布签名 + R8 收缩 + ABI 过滤 + 蓝牙/相机权限
+      - name: 注入发布签名 / R8 收缩 / ABI 过滤 / 权限
         run: python3 ci/inject_android.py --abis armeabi-v7a,arm64-v8a
 
       - name: 清掉 flutter create 生成的模板测试
@@ -55,15 +71,13 @@ jobs:
       - name: 静态检查（仅参考）
         run: flutter analyze --no-fatal-infos || true
 
-      - name: 编译 Release 通用 APK（arm + arm64，不含模拟器架构）
+      - name: 编译 Release 通用 APK（arm + arm64）
         run: flutter build apk --release --target-platform android-arm,android-arm64 --obfuscate --split-debug-info=build/symbols
 
-
-      # 混淆后崩溃堆栈需要符号表还原：flutter symbolize -i <stack> -d <symbols>
       - name: 上传符号表（还原崩溃堆栈用）
         uses: actions/upload-artifact@v4
         with:
-          name: device-base-symbols
+          name: sn-burn-symbols
           path: build/symbols/
           retention-days: 7
           if-no-files-found: ignore
@@ -93,6 +107,6 @@ jobs:
       - name: 上传 APK（可下载）
         uses: actions/upload-artifact@v4
         with:
-          name: device-base-release-apk
-          path: build/app/outputs/flutter-apk/app-release.apk
+          name: sn-burn-release-apk
+          path: build/app/outputs/flutter-apk/*.apk
           retention-days: 30

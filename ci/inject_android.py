@@ -40,7 +40,7 @@ MANIFEST = os.path.join(APP_DIR, "src", "main", "AndroidManifest.xml")
 # 蓝牙权限：Android 12+ 走 SCAN/CONNECT（声明 neverForLocation 就不需要定位），
 # Android 11 及以下仍要 BLUETOOTH + BLUETOOTH_ADMIN + 定位，否则扫不到设备。
 BLE_MANIFEST_BLOCK = """
-    <!-- ===== 蓝牙（设备工具基座必需）===== -->
+    <!-- ===== 蓝牙（SN 烧录必需）===== -->
     <uses-permission android:name="android.permission.BLUETOOTH_SCAN"
         android:usesPermissionFlags="neverForLocation"
         tools:targetApi="s" />
@@ -52,6 +52,12 @@ BLE_MANIFEST_BLOCK = """
         android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"
         android:maxSdkVersion="30" />
+    <!-- ===== 相机（单个号码烧录里扫码填 SN）===== -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera"
+        android:required="false" />
+    <uses-feature android:name="android.hardware.camera.flash"
+        android:required="false" />
     <uses-feature android:name="android.hardware.bluetooth_le"
         android:required="true" />
 """
@@ -191,11 +197,11 @@ def inject_manifest_ble():
 
 def verify_manifest():
     body = open(MANIFEST, encoding="utf-8").read()
-    for token in ("BLUETOOTH_SCAN", "BLUETOOTH_CONNECT",
+    for token in ("BLUETOOTH_SCAN", "BLUETOOTH_CONNECT", "CAMERA",
                   "android.hardware.bluetooth_le"):
         if token not in body:
             fail("manifest 校验失败，缺少：%s" % token)
-    print("manifest 校验通过：蓝牙权限齐了")
+    print("manifest 校验通过：蓝牙 + 相机权限齐了")
 
 
 def verify(kts, args):

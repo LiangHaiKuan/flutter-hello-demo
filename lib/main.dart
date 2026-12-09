@@ -1,38 +1,45 @@
 import 'package:flutter/material.dart';
 
+import 'burn/burn_config.dart';
+import 'burn/burn_history.dart';
+import 'burn/burn_table.dart';
 import 'scan_input/scan_input.dart';
 import 'ui/series_select_page.dart';
 
 /// ═══════════════════════════════════════════════════════════════════
-/// 设备工具基座（底座）。
+/// SN 烧录（蓝牙 SM 码烧录）。
 ///
-/// 楼体结构固定：
-///   一楼 选系列  →  房间 ①扫码输入 ②蓝牙连接 ③业务区（装修）
-///
-/// 底座只做「选系列 / 输入码 / 连蓝牙」三件确定的事，
-/// 各系列具体干什么活，全部集中在 `lib/ui/series_panel_registry.dart`。
+/// 楼体结构：
+///   一楼 选系列（自营 / T11 可用，其余占坑）
+///   → 二楼 烧录方法（单个号码 / 表格 SN / 表格 HEX）+ 列配置 + 表格 + 记录 + 服务特征
+///   → 三楼 蓝牙搜索
+///   → 四楼 烧录（拼包下发 → 等回包 → 补结束指令 → 断开回搜索页）
 /// ═══════════════════════════════════════════════════════════════════
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // 扫码黑箱的配置与黑白名单：启动先 load，进扫码页就不用等
+  // 先把落盘的配置读起来，进页面不用等
   ScanInput.config.load();
   ScanInput.codeLists.load();
+  BurnConfig.instance.load();
+  BurnTable.instance.loadIfNeeded();
+  BurnHistory.instance.loadIfNeeded();
 
-  runApp(const DeviceToolkitApp());
+  runApp(const SnBurnApp());
 }
 
-class DeviceToolkitApp extends StatelessWidget {
-  const DeviceToolkitApp({super.key});
+class SnBurnApp extends StatelessWidget {
+  const SnBurnApp({super.key});
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: '设备工具基座',
+      title: 'SN烧录',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         colorSchemeSeed: const Color(0xFF1976D2),
         useMaterial3: true,
+        brightness: Brightness.light,
       ),
       home: const SeriesSelectPage(),
     );

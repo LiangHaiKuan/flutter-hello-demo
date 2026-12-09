@@ -9,8 +9,8 @@ import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 ///   2. **怎么在蓝牙广播里认出它**（[BleMatchRule]，各系列唯一的差别）；
 ///   3. 连上之后用哪套 GATT 通道说话（[SeriesProtocol]，全线统一）。
 ///
-/// 至于「连上之后干什么活」（OTA / 下发指令 / 读数据 …），**不在这里**，
-/// 那是装修，写在 `lib/ui/series_panel_registry.dart` 里。
+/// 至于「连上之后干什么活」（烧录 / OTA / 下发指令 / 读数据 …），**不在这里**，
+/// 那是各分支自己的业务层（本分支是 `lib/ui/burn_method_page.dart` 起的烧录流程）。
 ///
 /// 新增一个系列：在 `series_registry.dart` 里加一条，广播规则和协议参数填对，
 /// 其它地方一行都不用改。
@@ -181,11 +181,12 @@ class SeriesProfile {
     required this.icon,
     required this.codeMode,
     required this.defaultRule,
-    this.tag = '基座',
+    this.tag = '可用',
     this.accent = const Color(0xFF1976D2),
     this.smPrefix = '',
     this.bleNamePrefix = '',
     this.protocol = SeriesProtocol.nus,
+    this.available = true,
   });
 
   /// 系列标识（日志/记录目录用，别写中文）。
@@ -220,6 +221,12 @@ class SeriesProfile {
 
   /// 连上之后用的 GATT 通道。
   final SeriesProtocol protocol;
+
+  /// 是否已经做好。
+  ///
+  /// false = 占坑待开发：选择页上照样列出来（让现场知道这个型号在规划里），
+  /// 但点进去只提示「待开发」，不会进烧录流程。
+  final bool available;
 
   /// 扫到的码 → 本次要找的设备的匹配规则。
   ///
