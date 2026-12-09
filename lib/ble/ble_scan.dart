@@ -48,6 +48,10 @@ class BleScanController extends ChangeNotifier {
   String? _error;
   String? get error => _error;
 
+  /// 最近一次权限检查的结果（页面据此显示「去开定位 / 去设置」按钮）。
+  BlePermissionResult _permission = BlePermissionResult.pass;
+  BlePermissionResult get permission => _permission;
+
   /// 本次扫到的、符合过滤条件的设备（按 MAC 去重）。
   final Map<String, ScanCandidate> _found = {};
 
@@ -102,12 +106,14 @@ class BleScanController extends ChangeNotifier {
         : profile.ruleForCode(code);
     _firstMatch = Completer<ScanCandidate?>();
 
-    final permissionError = await BlePermissions.ensure();
-    if (permissionError != null) {
-      _error = permissionError;
+    final permission = await BlePermissions.ensure();
+    _permission = permission;
+    if (!permission.ok) {
+      _error = permission.error;
       notifyListeners();
       return;
     }
+    _error = null;
 
     _sub = FlutterBluePlus.onScanResults.listen(_onResults);
     try {

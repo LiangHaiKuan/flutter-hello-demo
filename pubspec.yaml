@@ -1,7 +1,7 @@
 name: sn_burn
 description: "SN 烧录：自营 / T11 系列 · 单个号码 / 表格(SN) / 表格(HEX) 三种烧录入口"
 publish_to: 'none'
-version: 1.0.0+1
+version: 1.1.0+2
 
 environment:
   sdk: '>=3.0.0 <4.0.0'
@@ -18,6 +18,8 @@ dependencies:
   mobile_scanner: ^7.0.1
   # 相机 / 蓝牙运行时权限
   permission_handler: ^12.0.1
+  # 判断安卓版本（定位权限分界：12+ 不要定位，11- 必须要）
+  device_info_plus: ^11.1.0
   # 配置 / 烧录记录持久化
   path_provider: ^2.1.4
   # 扫码成功提示音

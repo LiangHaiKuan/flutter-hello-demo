@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 
+import '../burn/burn_mode.dart';
+
 /// ═══════════════════════════════════════════════════════════════════
 /// 系列档案 —— 整个 App 的「地基」。
 ///
@@ -170,6 +172,162 @@ class SeriesProtocol {
 }
 
 // ───────────────────────────────────────────────────────────────────
+// 烧录规格（每个系列自己的协议 / 列 / 入口，互不影响）
+// ───────────────────────────────────────────────────────────────────
+
+/// 回包怎么判"成功 / 失败"。
+enum ReplyJudge {
+  /// 在收到的字节流里扫签名（自营：`FF 55 AA 01 F4 01` / `… 00`）。
+  ///
+  /// 设备分包回、只回短包都能判，不用等整包收全。
+  signature,
+
+  /// 只累积「短包」（每次通知 ≤6 字节），累积整段**等于**才算
+  /// （T11 原版：成功 `111111`、失败 `000000`）。
+  ///
+  /// 和旧 uni app 的 `checkResult` 一模一样：长包（回显/数据）只记录不判定，
+  /// 防止出现一个 0x11 就误判成功。
+  exactShort,
+}
+
+/// ═══════════════════════════════════════════════════════════════════
+/// 一个系列的「烧录规格」—— 协议 + 列 + 入口，全部在这里。
+///
+/// 两个系列（自营 / T11）**完全独立**：
+///   - 自营：三个入口，SN 自己拼包，回包按签名判；
+///   - T11 ：两个入口，payload 直接取表格现成的列，回包按 `111111` 判。
+///
+/// 界面上「列配置 / 指令参数」的默认值全部来自这里；现场改过就存
+/// 各自的配置文件，换系列不会互相污染。
+/// ═══════════════════════════════════════════════════════════════════
+class SeriesSpec {
+  const SeriesSpec({
+    required this.entries,
+    this.snCol = 1,
+    this.hexCol = 3,
+    this.displayCol = 1,
+    this.headerHex = '',
+    this.finishHex = '',
+    this.okReply = '',
+    this.failReply = '',
+    this.judge = ReplyJudge.signature,
+    this.chunkBytes = 20,
+    this.gapMs = 60,
+    this.timeoutMs = 8000,
+    this.minWaitMs = 0,
+    this.nameKeyword = '',
+    this.minRssi = -70,
+    this.singlePacks = true,
+    this.keepConnected = false,
+    this.snColLabel = 'SM 码在第几列',
+    this.hexColLabel = 'HEX 在第几列',
+    this.protocolHint = '',
+  });
+
+  /// 本系列有哪些烧录入口（顺序即界面顺序）。
+  final List<BurnMode> entries;
+
+  /// SM 码在第几列（0 基，1 = B 列）。
+  final int snCol;
+
+  /// 整包 hex 在第几列（自营 D=3；T11 F=5）。
+  final int hexCol;
+
+  /// 表格列表里「显示给人看」的那一列（0 基，1 = B 列）。
+  final int displayCol;
+
+  /// 拼包固定头（自营 `FF55AA10F4`；T11 不拼包，留空）。
+  final String headerHex;
+
+  /// 成功后补发的结束指令（自营 `FF55AA02900100`；T11 没有）。
+  final String finishHex;
+
+  /// 成功回包 / 失败回包。
+  final String okReply;
+  final String failReply;
+
+  /// 回包判定方式。
+  final ReplyJudge judge;
+
+  /// 每包字节 / 包间隔 / 等回包超时 / 发完最少等多久再判。
+  final int chunkBytes;
+  final int gapMs;
+  final int timeoutMs;
+  final int minWaitMs;
+
+  /// 搜索过滤默认值：名称包含（空 = 不按名字过滤）+ 信号下限。
+  final String nameKeyword;
+  final int minRssi;
+
+  /// 单个号码烧录是否自己拼包（T11 的"扫码输入"是查表取现成 payload）。
+  final bool singlePacks;
+
+  /// 成功后是否保持连接、留在原页（T11 扫码输入是这样，方便连续烧）。
+  final bool keepConnected;
+
+  /// 两个列配置在界面上的叫法（自营="SM 码列 / HEX 列"，T11="输入列 / 输出列"）。
+  final String snColLabel;
+  final String hexColLabel;
+
+  /// 一句话协议说明，显示在系列头卡上（给现场看一眼就知道发的是什么）。
+  final String protocolHint;
+
+  /// 自营系列：三个入口，自己拼包，回包按签名判，搜索不过滤名字。
+  static const SeriesSpec own = SeriesSpec(
+    entries: [BurnMode.single, BurnMode.tableSn, BurnMode.tableHex],
+    snCol: 1, // B 列
+    hexCol: 3, // D 列
+    displayCol: 1, // 列表显示 B 列
+    headerHex: 'FF55AA10F4',
+    finishHex: 'FF55AA02900100',
+    okReply: 'FF55AA01F401FF55AA002F',
+    failReply: 'FF55AA01F400FF55AA002F',
+    judge: ReplyJudge.signature,
+    chunkBytes: 20,
+    gapMs: 60,
+    timeoutMs: 8000,
+    minWaitMs: 0,
+    nameKeyword: '', // 自营：默认不过滤名字，附近设备全列出来
+    minRssi: -70,
+    singlePacks: true,
+    keepConnected: false,
+    snColLabel: 'SM 码在第几列',
+    hexColLabel: 'HEX 在第几列',
+    protocolHint: '固定头 FF55AA10F4 + SN 的 ASCII，回包按 FF55AA01F4 01/00 判',
+  );
+
+  /// T11 系列：**1:1 照旧 uni app**（含协议，不含 UI）。
+  ///
+  ///   - 表格烧录：列表显示 B 列，发 F 列现成的整包；
+  ///   - 扫码输入：输入码片段 → 查 B 列唯一匹配 → 发该行 F 列；
+  ///   - 回包：短包累积 == `111111` / `000000`；
+  ///   - 20 字节分包、间隔 60ms、至少等 800ms、超时 15s；
+  ///   - 搜索默认名称包含 InnAIO、信号 ≥ -60。
+  static const SeriesSpec t11 = SeriesSpec(
+    entries: [BurnMode.tableRaw, BurnMode.lookup],
+    snCol: 1, // B 列（码 / MAC）
+    hexCol: 5, // F 列（现成 payload）
+    displayCol: 1, // 列表显示 B 列
+    headerHex: '',
+    finishHex: '',
+    okReply: '111111',
+    failReply: '000000',
+    judge: ReplyJudge.exactShort,
+    chunkBytes: 20,
+    gapMs: 60,
+    timeoutMs: 15000,
+    minWaitMs: 800,
+    nameKeyword: 'InnAIO',
+    minRssi: -60,
+    singlePacks: false,
+    keepConnected: true,
+    snColLabel: '输入列（码）',
+    hexColLabel: '输出列（整包）',
+    protocolHint: '表格里的整包原样发，回包按 111111 / 000000 判（同旧版 App）',
+  );
+}
+
+// ───────────────────────────────────────────────────────────────────
 // 系列档案
 // ───────────────────────────────────────────────────────────────────
 
@@ -186,6 +344,7 @@ class SeriesProfile {
     this.smPrefix = '',
     this.bleNamePrefix = '',
     this.protocol = SeriesProtocol.nus,
+    this.spec = SeriesSpec.own,
     this.available = true,
   });
 
@@ -221,6 +380,9 @@ class SeriesProfile {
 
   /// 连上之后用的 GATT 通道。
   final SeriesProtocol protocol;
+
+  /// 本系列的烧录规格（入口 / 列 / 协议 / 回包判定），与其它系列互不影响。
+  final SeriesSpec spec;
 
   /// 是否已经做好。
   ///

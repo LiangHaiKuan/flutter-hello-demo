@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import '../series/series_profile.dart';
+
 /// 一次烧录的结果。
 enum BurnVerdict {
   /// 设备明确回成功。
@@ -159,4 +161,60 @@ class BurnProtocol {
   /// 把 SN 里的冒号/空格/横线去掉，只做大写归一（用于"已烧录"判重）。
   static String normalizeCode(String raw) =>
       raw.trim().toUpperCase().replaceAll(RegExp(r'[\s:,\-]'), '');
+}
+
+/// ═══════════════════════════════════════════════════════════════════
+/// 回包判定器 —— 每来一包喂一次，命中就返回结论。
+///
+/// 两套判定都支持，由系列规格的 [ReplyJudge] 决定：
+///   - [ReplyJudge.signature]  ：扫签名（自营，FF55AA01F4 01/00）；
+///   - [ReplyJudge.exactShort] ：短包累积整段等于（T11，111111/000000）。
+///
+/// 后者是旧 uni app `checkResult` 的逐行复刻：**只有 ≤6 字节的通知才参与
+/// 累积**，长包（设备回显 / 数据）只记录，防止其中一个 0x11 被误判成功。
+/// ═══════════════════════════════════════════════════════════════════
+class ReplyMatcher {
+  ReplyMatcher({
+    required this.judge,
+    required this.okReply,
+    required this.failReply,
+  });
+
+  final ReplyJudge judge;
+  final String okReply;
+  final String failReply;
+
+  /// 收到的全部字节（为了给现场看"设备到底回了啥"）。
+  final List<int> _all = <int>[];
+
+  /// 参与判定的短包累积（exactShort 用）。
+  final List<int> _acc = <int>[];
+
+  /// 设备发来的原始数据全量 hex。
+  String get receivedHex => BurnProtocol.bytesToHex(_all);
+
+  /// 喂一包设备发来的数据；返回 null = 还判不出来（继续等）。
+  BurnVerdict? feed(List<int> chunk) {
+    if (chunk.isEmpty) return null;
+    _all.addAll(chunk);
+
+    if (judge == ReplyJudge.signature) {
+      return BurnProtocol.judge(
+        _all,
+        okReply: okReply,
+        failReply: failReply,
+      );
+    }
+
+    // exactShort：只累积短包，整段严格相等才算
+    if (chunk.length <= 6) {
+      _acc.addAll(chunk);
+      final h = BurnProtocol.bytesToHex(_acc);
+      final ok = BurnProtocol.cleanHex(okReply);
+      final fail = BurnProtocol.cleanHex(failReply);
+      if (ok.isNotEmpty && h == ok) return BurnVerdict.ok;
+      if (fail.isNotEmpty && h == fail) return BurnVerdict.fail;
+    }
+    return null;
+  }
 }

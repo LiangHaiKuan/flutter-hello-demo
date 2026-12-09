@@ -1,8 +1,6 @@
 import 'package:flutter/material.dart';
 
-import 'burn/burn_config.dart';
 import 'burn/burn_history.dart';
-import 'burn/burn_table.dart';
 import 'scan_input/scan_input.dart';
 import 'ui/series_select_page.dart';
 
@@ -11,9 +9,11 @@ import 'ui/series_select_page.dart';
 ///
 /// 楼体结构：
 ///   一楼 选系列（自营 / T11 可用，其余占坑）
-///   → 二楼 烧录方法（单个号码 / 表格 SN / 表格 HEX）+ 列配置 + 表格 + 记录 + 服务特征
+///   → 二楼 烧录方法 + 列配置 + 表格 + 记录 + 服务与指令（⑤⑥合一）
 ///   → 三楼 蓝牙搜索
-///   → 四楼 烧录（拼包下发 → 等回包 → 补结束指令 → 断开回搜索页）
+///   → 四楼 烧录（两系列各用各的协议）
+///
+/// 两个可用系列**完全独立**：配置、表格、记录、协议各存各的。
 /// ═══════════════════════════════════════════════════════════════════
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -21,8 +21,6 @@ void main() {
   // 先把落盘的配置读起来，进页面不用等
   ScanInput.config.load();
   ScanInput.codeLists.load();
-  BurnConfig.instance.load();
-  BurnTable.instance.loadIfNeeded();
   BurnHistory.instance.loadIfNeeded();
 
   runApp(const SnBurnApp());

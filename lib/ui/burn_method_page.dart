@@ -8,18 +8,16 @@ import '../config/app_meta.dart';
 import '../series/series_profile.dart';
 import 'burn_history_page.dart';
 import 'burn_scan_page.dart';
-import 'widgets/section_card.dart';
 
 /// ═══════════════════════════════════════════════════════════════════
-/// 二楼：自营系列（T11 同款）的烧录首页。
+/// 二楼：某个系列的烧录首页。
 ///
-/// 布局照旧 uni app 的配置页：
-///   ① 三个烧录入口（单个号码 / 表格 SN / 表格 HEX）
-///   ② 列配置（SM 码第几列 · HEX 第几列）
-///   ③ 表格（表格名 + 行数 + 路径 + 更改表格）
+/// 布局（照旧 uni app 的配置页，⑤⑥ 合成一张卡）：
+///   ① 烧录方法（本系列有哪些入口，由 [SeriesSpec.entries] 决定）
+///   ② 列配置（码列 / 整包列）
+///   ③ 表格（表格名 + 行数 + 路径 + 导入）
 ///   ④ 烧录数据（历史记录）
-///   ⑤ 服务和特征（服务 / RX / TX）
-///   ⑥ 高级（指令头 / 结束指令 / 成功失败回包 / 收发参数）
+///   ⑤ 服务与指令（服务/特征 + 指令参数，合并成一张卡）
 ///
 /// 点任何一个入口 → 蓝牙搜索页 → 连上 → 对应的烧录界面。
 /// ═══════════════════════════════════════════════════════════════════
@@ -39,18 +37,17 @@ class _BurnMethodPageState extends State<BurnMethodPage> {
 
   BurnConfig get cfg => BurnConfig.instance;
   BurnTable get table => BurnTable.instance;
+  SeriesSpec get spec => widget.profile.spec;
 
   @override
   void initState() {
     super.initState();
-    _snColCtrl.text = cfg.snColLetter;
-    _hexColCtrl.text = cfg.hexColLetter;
     _boot();
   }
 
   Future<void> _boot() async {
-    await cfg.load();
-    await table.loadIfNeeded();
+    await cfg.activate(widget.profile.id, spec);
+    await table.loadIfNeeded(widget.profile.id, spec);
     await BurnHistory.instance.loadIfNeeded();
     if (!mounted) return;
     _snColCtrl.text = cfg.snColLetter;
@@ -86,7 +83,7 @@ class _BurnMethodPageState extends State<BurnMethodPage> {
     final ctrl = isSn ? _snColCtrl : _hexColCtrl;
     final idx = BurnConfig.letterToIndex(ctrl.text);
     if (idx < 0) {
-      _toast('列号只能填 A~ZZ 的字母，比如 B、D、AA');
+      _toast('列号只能填 A~ZZ 的字母，比如 B、D、F');
       ctrl.text = isSn ? cfg.snColLetter : cfg.hexColLetter;
       return;
     }
@@ -99,9 +96,8 @@ class _BurnMethodPageState extends State<BurnMethodPage> {
     });
     ctrl.text = BurnConfig.indexToLetter(idx);
     if (mounted) setState(() {});
-    _toast(isSn
-        ? 'SM 码已改为 ${BurnConfig.indexToLetter(idx)} 列'
-        : 'HEX 已改为 ${BurnConfig.indexToLetter(idx)} 列');
+    _toast('${isSn ? spec.snColLabel : spec.hexColLabel} 已改为 '
+        '${BurnConfig.indexToLetter(idx)} 列');
   }
 
   // ── 表格 ──────────────────────────────────────────────────────
@@ -156,7 +152,7 @@ class _BurnMethodPageState extends State<BurnMethodPage> {
     _toast('已恢复示例表格（${table.rowCount} 行）');
   }
 
-  // ── 服务 / 特征 ───────────────────────────────────────────────
+  // ── 服务 / 指令 ───────────────────────────────────────────────
   Future<void> _editUuid({
     required String title,
     required String current,
@@ -203,8 +199,19 @@ class _BurnMethodPageState extends State<BurnMethodPage> {
     return Scaffold(
       appBar: AppBar(
         title: Text(widget.profile.displayName),
-        backgroundColor: theme.colorScheme.surface,
+        backgroundColor: cs.surface,
         surfaceTintColor: Colors.transparent,
+        actions: [
+          IconButton(
+            tooltip: '烧录记录',
+            onPressed: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const BurnHistoryPage()),
+              );
+            },
+            icon: const Icon(Icons.history),
+          ),
+        ],
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(1),
           child: Divider(height: 1, color: cs.outlineVariant),
@@ -216,16 +223,60 @@ class _BurnMethodPageState extends State<BurnMethodPage> {
             : ListenableBuilder(
                 listenable: Listenable.merge([cfg, table, BurnHistory.instance]),
                 builder: (context, _) => ListView(
-                  padding: const EdgeInsets.fromLTRB(14, 14, 14, 28),
+                  padding: const EdgeInsets.fromLTRB(14, 12, 14, 28),
                   children: [
-                    _SeriesHeader(profile: widget.profile),
-                    _buildEntries(context, accent),
-                    _buildColumns(context),
-                    _buildTableCard(context),
-                    _buildHistoryCard(context),
-                    _buildUuids(context),
-                    _buildAdvanced(context),
-                    const SizedBox(height: 6),
+                    _Header(profile: widget.profile),
+                    _Panel(
+                      index: 1,
+                      title: '烧录方法',
+                      subtitle: '点一个入口 → 搜蓝牙 → 连上就进对应界面',
+                      accent: accent,
+                      child: Column(
+                        children: [
+                          for (var i = 0; i < spec.entries.length; i++) ...[
+                            _EntryTile(
+                              mode: spec.entries[i],
+                              accent: accent,
+                              onTap: () => _openScan(spec.entries[i]),
+                            ),
+                            if (i != spec.entries.length - 1)
+                              const SizedBox(height: 8),
+                          ],
+                        ],
+                      ),
+                    ),
+                    _Panel(
+                      index: 2,
+                      title: '列配置',
+                      subtitle: '同一张表格，各入口取各自的列',
+                      accent: accent,
+                      child: _buildColumns(context),
+                    ),
+                    _Panel(
+                      index: 3,
+                      title: '表格',
+                      accent: accent,
+                      trailing: _Pill(
+                        text: '${table.rowCount} 行',
+                        color: accent,
+                      ),
+                      child: _buildTableCard(context),
+                    ),
+                    _Panel(
+                      index: 4,
+                      title: '烧录数据',
+                      accent: accent,
+                      child: _buildHistoryCard(context),
+                    ),
+                    // ⑤⑥ 合并：服务和特征 + 高级指令 在一张卡里
+                    _Panel(
+                      index: 5,
+                      title: '服务与指令',
+                      subtitle: '默认值已按本系列协议配好，一般不用动',
+                      accent: accent,
+                      child: _buildUuidAndCommands(context),
+                    ),
+                    const SizedBox(height: 4),
                     Center(
                       child: Text(
                         '$kAppName v$kAppVersionName（build $kAppVersionCode）',
@@ -240,80 +291,45 @@ class _BurnMethodPageState extends State<BurnMethodPage> {
     );
   }
 
-  // ── ① 三个烧录入口 ────────────────────────────────────────────
-  Widget _buildEntries(BuildContext context, Color accent) {
-    final theme = Theme.of(context);
-    final cs = theme.colorScheme;
-
-    return SectionCard(
-      index: 1,
-      title: '烧录方法',
-      icon: Icons.memory,
-      accent: accent,
-      subtitle: '点哪个就按哪种方式烧，进去都是先搜蓝牙再连接',
-      child: Column(
-        children: [
-          for (var i = 0; i < BurnMode.values.length; i++) ...[
-            _EntryTile(
-              index: i + 1,
-              mode: BurnMode.values[i],
-              accent: accent,
-              onTap: () => _openScan(BurnMode.values[i]),
-            ),
-            if (i != BurnMode.values.length - 1)
-              Divider(height: 1, color: cs.outlineVariant),
-          ],
-        ],
-      ),
-    );
-  }
-
   // ── ② 列配置 ──────────────────────────────────────────────────
   Widget _buildColumns(BuildContext context) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final accent = widget.profile.accent;
 
-    return SectionCard(
-      index: 2,
-      title: '列配置',
-      icon: Icons.view_column_outlined,
-      accent: accent,
-      subtitle: '同一张表格，两个入口各看各的列',
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: _ColField(
-                  label: 'SM 码在第几列',
-                  hint: '默认 B',
-                  controller: _snColCtrl,
-                  accent: accent,
-                  onDone: () => _applyColumn(isSn: true),
-                ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: _ColField(
+                label: spec.snColLabel,
+                hint: cfg.snColLetter,
+                controller: _snColCtrl,
+                accent: accent,
+                onDone: () => _applyColumn(isSn: true),
               ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: _ColField(
-                  label: 'HEX 在第几列',
-                  hint: '默认 D',
-                  controller: _hexColCtrl,
-                  accent: accent,
-                  onDone: () => _applyColumn(isSn: false),
-                ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: _ColField(
+                label: spec.hexColLabel,
+                hint: cfg.hexColLetter,
+                controller: _hexColCtrl,
+                accent: accent,
+                onDone: () => _applyColumn(isSn: false),
               ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Text(
-            '表格烧录(SN) 取 ${cfg.snColLetter} 列，自己拼包（固定头 + SN）；'
-            '表格烧录(HEX) 取 ${cfg.hexColLetter} 列，原样下发。',
-            style: theme.textTheme.bodySmall?.copyWith(color: cs.outline),
-          ),
-        ],
-      ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Text(
+          '${spec.snColLabel.replaceAll('在第几列', '')}取 ${cfg.snColLetter} 列，'
+          '${spec.hexColLabel.replaceAll('在第几列', '')}取 ${cfg.hexColLetter} 列。',
+          style: theme.textTheme.bodySmall?.copyWith(color: cs.outline),
+        ),
+      ],
     );
   }
 
@@ -324,60 +340,45 @@ class _BurnMethodPageState extends State<BurnMethodPage> {
     final accent = widget.profile.accent;
     final imported = cfg.tablePath.isNotEmpty;
 
-    return SectionCard(
-      index: 3,
-      title: '表格',
-      icon: Icons.table_chart_outlined,
-      accent: accent,
-      trailing: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-        decoration: BoxDecoration(
-          color: cs.primaryContainer,
-          borderRadius: BorderRadius.circular(9),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          table.name,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
         ),
-        child: Text(
-          '${table.rowCount} 行',
-          style: theme.textTheme.labelSmall?.copyWith(
-            color: cs.onPrimaryContainer,
-            fontWeight: FontWeight.w600,
-          ),
+        const SizedBox(height: 4),
+        Text(
+          imported ? cfg.tablePath : '内置示例表格（未导入生产表格）',
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.bodySmall?.copyWith(color: cs.outline),
         ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            table.name,
-            style: theme.textTheme.bodyMedium
-                ?.copyWith(fontWeight: FontWeight.w600),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            imported ? cfg.tablePath : '内置示例表格（未导入生产表格）',
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: theme.textTheme.bodySmall?.copyWith(color: cs.outline),
-          ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(
-                child: FilledButton.icon(
-                  onPressed: _importTable,
-                  icon: const Icon(Icons.file_open_outlined, size: 18),
-                  label: const Text('导入表格'),
-                  style: FilledButton.styleFrom(backgroundColor: accent),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            Expanded(
+              child: FilledButton.icon(
+                onPressed: _importTable,
+                icon: const Icon(Icons.file_open_outlined, size: 18),
+                label: const Text('导入表格'),
+                style: FilledButton.styleFrom(
+                  backgroundColor: accent,
+                  minimumSize: const Size(0, 46),
                 ),
               ),
-              const SizedBox(width: 10),
-              OutlinedButton(
-                onPressed: _resetTable,
-                child: const Text('恢复示例'),
-              ),
-            ],
-          ),
-        ],
-      ),
+            ),
+            const SizedBox(width: 10),
+            OutlinedButton(
+              onPressed: _resetTable,
+              style: OutlinedButton.styleFrom(minimumSize: const Size(0, 46)),
+              child: const Text('恢复示例'),
+            ),
+          ],
+        ),
+      ],
     );
   }
 
@@ -386,129 +387,109 @@ class _BurnMethodPageState extends State<BurnMethodPage> {
     final theme = Theme.of(context);
     final count = BurnHistory.instance.records.length;
 
-    return SectionCard(
-      index: 4,
-      title: '烧录数据',
-      icon: Icons.history,
-      accent: widget.profile.accent,
-      subtitle: '烧过的码会在这里留痕，表格里对应行标灰不再重复烧',
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(
-              count == 0 ? '还没有烧录记录' : '已烧录 $count 条',
-              style: theme.textTheme.bodyMedium,
-            ),
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            count == 0 ? '还没有烧录记录' : '已烧录 $count 条（烧过的行会标灰）',
+            style: theme.textTheme.bodyMedium,
           ),
-          FilledButton.tonalIcon(
-            onPressed: () {
-              Navigator.of(context).push(
-                MaterialPageRoute(builder: (_) => const BurnHistoryPage()),
-              );
+        ),
+        FilledButton.tonalIcon(
+          onPressed: () {
+            Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const BurnHistoryPage()),
+            );
+          },
+          icon: const Icon(Icons.list_alt, size: 18),
+          label: const Text('查看记录'),
+        ),
+      ],
+    );
+  }
+
+  // ── ⑤ 服务与指令（原⑤⑥合并）─────────────────────────────────
+  Widget _buildUuidAndCommands(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final accent = widget.profile.accent;
+    final isSignature = spec.judge == ReplyJudge.signature;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('服务 / 特征',
+            style: theme.textTheme.labelMedium?.copyWith(color: cs.outline)),
+        const SizedBox(height: 8),
+        _UuidLine(
+          label: '服务',
+          value: cfg.serviceUuid,
+          onEdit: () => _editUuid(
+            title: '修改服务 UUID',
+            current: cfg.serviceUuid,
+            apply: (c, v) => c.serviceUuid = v,
+          ),
+        ),
+        _UuidLine(
+          label: 'RX 发送',
+          value: cfg.writeUuid,
+          onEdit: () => _editUuid(
+            title: '修改 RX 特征 UUID',
+            current: cfg.writeUuid,
+            apply: (c, v) => c.writeUuid = v,
+          ),
+        ),
+        _UuidLine(
+          label: 'TX 通知',
+          value: cfg.notifyUuid,
+          onEdit: () => _editUuid(
+            title: '修改 TX 特征 UUID',
+            current: cfg.notifyUuid,
+            apply: (c, v) => c.notifyUuid = v,
+          ),
+        ),
+        Align(
+          alignment: Alignment.centerRight,
+          child: TextButton.icon(
+            onPressed: () async {
+              await cfg.resetUuids();
+              if (mounted) setState(() {});
+              _toast('已恢复默认服务/特征（Nordic UART）');
             },
-            icon: const Icon(Icons.list_alt, size: 18),
-            label: const Text('查看记录'),
+            icon: const Icon(Icons.restore, size: 17),
+            label: const Text('恢复默认通道'),
           ),
-        ],
-      ),
-    );
-  }
-
-  // ── ⑤ 服务和特征 ──────────────────────────────────────────────
-  Widget _buildUuids(BuildContext context) {
-    final theme = Theme.of(context);
-    final cs = theme.colorScheme;
-    final accent = widget.profile.accent;
-
-    return SectionCard(
-      index: 5,
-      title: '服务和特征',
-      icon: Icons.settings_bluetooth,
-      accent: accent,
-      subtitle: '默认 Nordic UART，一般不用改',
-      child: Column(
-        children: [
-          _UuidLine(
-            label: '服务',
-            value: cfg.serviceUuid,
-            onEdit: () => _editUuid(
-              title: '修改服务 UUID',
-              current: cfg.serviceUuid,
-              apply: (c, v) => c.serviceUuid = v,
-            ),
-          ),
-          _UuidLine(
-            label: 'RX（发送）',
-            value: cfg.writeUuid,
-            onEdit: () => _editUuid(
-              title: '修改 RX 特征 UUID',
-              current: cfg.writeUuid,
-              apply: (c, v) => c.writeUuid = v,
-            ),
-          ),
-          _UuidLine(
-            label: 'TX（通知）',
-            value: cfg.notifyUuid,
-            onEdit: () => _editUuid(
-              title: '修改 TX 特征 UUID',
-              current: cfg.notifyUuid,
-              apply: (c, v) => c.notifyUuid = v,
-            ),
-          ),
-          const SizedBox(height: 4),
-          Align(
-            alignment: Alignment.centerRight,
-            child: TextButton.icon(
-              onPressed: () async {
-                await cfg.resetUuids();
-                if (mounted) setState(() {});
-                _toast('已恢复默认服务/特征');
-              },
-              icon: const Icon(Icons.restore, size: 17),
-              label: const Text('恢复默认'),
-            ),
-          ),
-          Text(
-            cfg.serviceUuid.length >= 8
-                ? '服务 ${cfg.serviceUuid.substring(0, 8)}… 通道'
-                : '服务 ${cfg.serviceUuid}',
-            style: theme.textTheme.bodySmall?.copyWith(color: cs.outline),
-          ),
-        ],
-      ),
-    );
-  }
-
-  // ── ⑥ 高级 ────────────────────────────────────────────────────
-  Widget _buildAdvanced(BuildContext context) {
-    final theme = Theme.of(context);
-    final cs = theme.colorScheme;
-    final accent = widget.profile.accent;
-
-    return SectionCard(
-      index: 6,
-      title: '高级（指令）',
-      icon: Icons.tune,
-      accent: accent,
-      subtitle: '默认值已按 T11 烧录协议写好，改错会导致烧不成功',
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          ExpansionTile(
+        ),
+        Divider(height: 20, color: cs.outlineVariant),
+        // ── 指令参数（折叠，默认收起）──
+        Theme(
+          data: theme.copyWith(dividerColor: Colors.transparent),
+          child: ExpansionTile(
             tilePadding: EdgeInsets.zero,
-            childrenPadding: EdgeInsets.zero,
+            childrenPadding: const EdgeInsets.only(top: 2),
             shape: const Border(),
             collapsedShape: const Border(),
-            title: Text('展开看指令 / 收发参数', style: theme.textTheme.bodyMedium),
+            leading: Icon(Icons.tune, size: 19, color: accent),
+            title: Text('指令参数（高级）', style: theme.textTheme.bodyMedium),
+            subtitle: Text(
+              isSignature
+                  ? '回包签名判定 · 超时 ${cfg.timeoutMs ~/ 1000}s'
+                  : '短包整段相等判定 · 超时 ${cfg.timeoutMs ~/ 1000}s',
+              style: theme.textTheme.labelSmall?.copyWith(color: cs.outline),
+            ),
             children: [
               _HexField(
-                label: '固定头（SN 拼包用）',
+                label: spec.headerHex.isEmpty
+                    ? '固定头（本系列不拼包，留空）'
+                    : '固定头（拼包用）',
                 value: cfg.headerHex,
                 onSaved: (v) => cfg.update((c) => c.headerHex = v),
                 onDone: () => setState(() {}),
               ),
               _HexField(
-                label: '结束指令（成功后发）',
+                label: spec.finishHex.isEmpty
+                    ? '结束指令（本系列不发，留空）'
+                    : '结束指令（成功后发）',
                 value: cfg.finishHex,
                 onSaved: (v) => cfg.update((c) => c.finishHex = v),
                 onDone: () => setState(() {}),
@@ -535,7 +516,7 @@ class _BurnMethodPageState extends State<BurnMethodPage> {
                       onSaved: (v) => cfg.update((c) => c.chunkBytes = v),
                     ),
                   ),
-                  const SizedBox(width: 10),
+                  const SizedBox(width: 8),
                   Expanded(
                     child: _NumField(
                       label: '等回包(ms)',
@@ -544,7 +525,7 @@ class _BurnMethodPageState extends State<BurnMethodPage> {
                       onSaved: (v) => cfg.update((c) => c.timeoutMs = v),
                     ),
                   ),
-                  const SizedBox(width: 10),
+                  const SizedBox(width: 8),
                   Expanded(
                     child: _NumField(
                       label: '包间隔(ms)',
@@ -553,16 +534,25 @@ class _BurnMethodPageState extends State<BurnMethodPage> {
                       onSaved: (v) => cfg.update((c) => c.gapMs = v),
                     ),
                   ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: _NumField(
+                      label: '最少等(ms)',
+                      value: cfg.minWaitMs,
+                      accent: accent,
+                      onSaved: (v) => cfg.update((c) => c.minWaitMs = v),
+                    ),
+                  ),
                 ],
               ),
-              const SizedBox(height: 6),
+              const SizedBox(height: 4),
               Align(
                 alignment: Alignment.centerRight,
                 child: TextButton.icon(
                   onPressed: () async {
                     await cfg.resetCommands();
                     if (mounted) setState(() {});
-                    _toast('指令参数已恢复默认');
+                    _toast('指令参数已恢复本系列默认值');
                   },
                   icon: const Icon(Icons.restore, size: 17),
                   label: const Text('恢复默认指令'),
@@ -570,12 +560,15 @@ class _BurnMethodPageState extends State<BurnMethodPage> {
               ),
             ],
           ),
-          Text(
-            'SN 拼包 = 固定头 + SN 的 ASCII；判定只比前 6 字节，分包回也能判。',
-            style: theme.textTheme.bodySmall?.copyWith(color: cs.outline),
-          ),
-        ],
-      ),
+        ),
+        Text(
+          isSignature
+              ? 'SN 拼包 = 固定头 + SN 的 ASCII；判定只看回包前 6 字节，分包回也能判。'
+              : '整包来自表格现成的列，原样下发；判定要求短包累积整段等于 '
+                  '${cfg.okReply}，长包不参与判定（同旧版 App）。',
+          style: theme.textTheme.bodySmall?.copyWith(color: cs.outline),
+        ),
+      ],
     );
   }
 }
@@ -584,35 +577,82 @@ class _BurnMethodPageState extends State<BurnMethodPage> {
 // 小部件
 // ═══════════════════════════════════════════════════════════════════
 
-class _SeriesHeader extends StatelessWidget {
-  const _SeriesHeader({required this.profile});
+/// 系列头卡：一眼看出「这是哪个系列 + 用的是什么协议」。
+class _Header extends StatelessWidget {
+  const _Header({required this.profile});
 
   final SeriesProfile profile;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final cs = theme.colorScheme;
+    final accent = profile.accent;
+
     return Container(
       margin: const EdgeInsets.only(bottom: 14),
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 15),
       decoration: BoxDecoration(
-        color: profile.accent.withValues(alpha: 0.07),
-        borderRadius: BorderRadius.circular(16),
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            accent.withValues(alpha: 0.14),
+            accent.withValues(alpha: 0.04),
+          ],
+        ),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: accent.withValues(alpha: 0.3)),
       ),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(profile.icon, color: profile.accent, size: 26),
+          Container(
+            width: 44,
+            height: 44,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: accent,
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Icon(profile.icon, color: Colors.white, size: 24),
+          ),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(profile.description, style: theme.textTheme.bodyMedium),
+                Row(
+                  children: [
+                    Text(
+                      profile.displayName,
+                      style: theme.textTheme.titleMedium
+                          ?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 7, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: accent.withValues(alpha: 0.16),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        profile.tag,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: accent,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
                 const SizedBox(height: 4),
                 Text(
-                  'SN 烧录 · 单个号码 / 表格(SN) / 表格(HEX)',
-                  style: theme.textTheme.bodySmall?.copyWith(color: cs.outline),
+                  profile.spec.protocolHint,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                    height: 1.4,
+                  ),
                 ),
               ],
             ),
@@ -623,15 +663,116 @@ class _SeriesHeader extends StatelessWidget {
   }
 }
 
+/// 统一的容器卡（取代原来的 SectionCard）。
+class _Panel extends StatelessWidget {
+  const _Panel({
+    required this.index,
+    required this.title,
+    required this.child,
+    required this.accent,
+    this.subtitle,
+    this.trailing,
+  });
+
+  final int index;
+  final String title;
+  final Widget child;
+  final Color accent;
+  final String? subtitle;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.fromLTRB(14, 13, 14, 14),
+      decoration: BoxDecoration(
+        color: cs.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: accent.withValues(alpha: 0.22)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 22,
+                height: 22,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: accent.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(7),
+                ),
+                child: Text(
+                  '$index',
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: accent,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  title,
+                  style: theme.textTheme.titleSmall
+                      ?.copyWith(fontWeight: FontWeight.w700),
+                ),
+              ),
+              if (trailing != null) trailing!,
+            ],
+          ),
+          if (subtitle != null) ...[
+            const SizedBox(height: 5),
+            Text(
+              subtitle!,
+              style: theme.textTheme.bodySmall?.copyWith(color: cs.outline),
+            ),
+          ],
+          const SizedBox(height: 12),
+          child,
+        ],
+      ),
+    );
+  }
+}
+
+class _Pill extends StatelessWidget {
+  const _Pill({required this.text, required this.color});
+
+  final String text;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Text(
+        text,
+        style: theme.textTheme.labelSmall
+            ?.copyWith(color: color, fontWeight: FontWeight.w600),
+      ),
+    );
+  }
+}
+
+/// 一个烧录入口的大行卡（现场戴手套也能点）。
 class _EntryTile extends StatelessWidget {
   const _EntryTile({
-    required this.index,
     required this.mode,
     required this.accent,
     required this.onTap,
   });
 
-  final int index;
   final BurnMode mode;
   final Color accent;
   final VoidCallback onTap;
@@ -641,57 +782,61 @@ class _EntryTile extends StatelessWidget {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final icon = switch (mode) {
-      BurnMode.single => Icons.keyboard,
+      BurnMode.single => Icons.keyboard_alt_outlined,
       BurnMode.tableSn => Icons.table_rows_outlined,
       BurnMode.tableHex => Icons.code,
+      BurnMode.tableRaw => Icons.grid_on,
+      BurnMode.lookup => Icons.qr_code_scanner,
     };
 
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(10),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 2),
-        child: Row(
-          children: [
-            Container(
-              width: 22,
-              height: 22,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                color: accent.withValues(alpha: 0.14),
-                borderRadius: BorderRadius.circular(7),
+    return Material(
+      color: accent.withValues(alpha: 0.05),
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: accent.withValues(alpha: 0.22)),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 38,
+                height: 38,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: accent.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(11),
+                ),
+                child: Icon(icon, size: 21, color: accent),
               ),
-              child: Text(
-                '$index',
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: accent,
-                  fontWeight: FontWeight.w700,
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      mode.label,
+                      style: theme.textTheme.titleSmall
+                          ?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      mode.hint,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall
+                          ?.copyWith(color: cs.outline),
+                    ),
+                  ],
                 ),
               ),
-            ),
-            const SizedBox(width: 10),
-            Icon(icon, size: 19, color: accent),
-            const SizedBox(width: 9),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    mode.label,
-                    style: theme.textTheme.titleSmall
-                        ?.copyWith(fontWeight: FontWeight.w600),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    mode.hint,
-                    style: theme.textTheme.bodySmall
-                        ?.copyWith(color: cs.outline),
-                  ),
-                ],
-              ),
-            ),
-            Icon(Icons.chevron_right, color: accent.withValues(alpha: 0.8)),
-          ],
+              Icon(Icons.chevron_right, color: accent.withValues(alpha: 0.75)),
+            ],
+          ),
         ),
       ),
     );
@@ -735,9 +880,7 @@ class _ColField extends StatelessWidget {
                 const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
             enabledBorder: OutlineInputBorder(
               borderRadius: BorderRadius.circular(10),
-              borderSide: BorderSide(
-                color: accent.withValues(alpha: 0.35),
-              ),
+              borderSide: BorderSide(color: accent.withValues(alpha: 0.35)),
             ),
             focusedBorder: OutlineInputBorder(
               borderRadius: BorderRadius.circular(10),
@@ -771,11 +914,11 @@ class _UuidLine extends StatelessWidget {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.only(bottom: 6),
       child: Row(
         children: [
           SizedBox(
-            width: 72,
+            width: 56,
             child: Text(label, style: theme.textTheme.bodySmall),
           ),
           Expanded(
@@ -786,6 +929,7 @@ class _UuidLine extends StatelessWidget {
               style: theme.textTheme.bodySmall?.copyWith(
                 fontFamily: 'monospace',
                 color: cs.onSurfaceVariant,
+                fontSize: 11,
               ),
             ),
           ),
@@ -842,7 +986,6 @@ class _HexFieldState extends State<_HexField> {
 
   void _commit() {
     final v = _ctrl.text.trim();
-    if (v.isEmpty) return;
     widget.onSaved(v);
     widget.onDone();
   }
@@ -850,7 +993,6 @@ class _HexFieldState extends State<_HexField> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final cs = theme.colorScheme;
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: Column(
@@ -863,12 +1005,12 @@ class _HexFieldState extends State<_HexField> {
             style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
             decoration: InputDecoration(
               isDense: true,
+              hintText: '留空 = 不用',
               contentPadding:
                   const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
               border: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(10),
               ),
-              helperText: null,
             ),
             onSubmitted: (_) => _commit(),
             onTapOutside: (_) {
@@ -919,7 +1061,7 @@ class _NumFieldState extends State<_NumField> {
 
   void _commit() {
     final v = int.tryParse(_ctrl.text.trim());
-    if (v == null || v <= 0) {
+    if (v == null || v < 0) {
       _ctrl.text = '${widget.value}';
       return;
     }
@@ -932,17 +1074,22 @@ class _NumFieldState extends State<_NumField> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(widget.label, style: theme.textTheme.bodySmall),
+        Text(
+          widget.label,
+          style: theme.textTheme.labelSmall,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
         const SizedBox(height: 4),
         TextField(
           controller: _ctrl,
           keyboardType: TextInputType.number,
           textAlign: TextAlign.center,
-          style: const TextStyle(fontSize: 14),
+          style: const TextStyle(fontSize: 13),
           decoration: InputDecoration(
             isDense: true,
             contentPadding:
-                const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+                const EdgeInsets.symmetric(horizontal: 4, vertical: 10),
             border: OutlineInputBorder(
               borderRadius: BorderRadius.circular(10),
             ),

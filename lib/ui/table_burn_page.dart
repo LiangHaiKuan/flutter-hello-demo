@@ -182,7 +182,7 @@ class _TableBurnPageState extends State<TableBurnPage> {
 
   Future<void> _burn(BurnRowView row) async {
     setState(() => _burning = true);
-    final payload = widget.mode == BurnMode.tableHex
+    final payload = widget.mode.sendsRawPayload
         ? BurnProtocol.buildRawPayload(row.payloadHex)
         : BurnProtocol.buildSnPayload(cfg.headerHex, row.code);
 
@@ -248,7 +248,8 @@ class _TableBurnPageState extends State<TableBurnPage> {
           children: [
             Text(widget.mode.label),
             Text(
-              '取 ${widget.mode == BurnMode.tableHex ? cfg.hexColLetter : cfg.snColLetter} 列 · 共 ${table.rowCount} 行',
+              '取 ${widget.mode.sendsRawPayload ? cfg.hexColLetter : cfg.snColLetter} 列'
+              ' · 共 ${table.rowCount} 行',
               style: theme.textTheme.labelSmall?.copyWith(color: cs.outline),
             ),
           ],

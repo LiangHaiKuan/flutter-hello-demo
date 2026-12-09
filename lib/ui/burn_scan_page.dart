@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../ble/ble_link.dart';
+import '../ble/ble_permissions.dart';
 import '../ble/ble_scan.dart';
 import '../burn/burn_config.dart';
 import '../burn/burn_mode.dart';
@@ -52,7 +53,7 @@ class _BurnScanPageState extends State<BurnScanPage> {
   }
 
   Future<void> _boot() async {
-    await cfg.load();
+    await cfg.activate(widget.profile.id, widget.profile.spec);
     if (!mounted) return;
     _nameCtrl.text = cfg.nameKeyword;
     _scan.setFilter(nameKeyword: cfg.nameKeyword, minRssi: cfg.minRssi);
@@ -150,10 +151,13 @@ class _BurnScanPageState extends State<BurnScanPage> {
     }
 
     _handedOver = true;
-    final next = widget.mode == BurnMode.single
+    final isInputMode =
+        widget.mode == BurnMode.single || widget.mode == BurnMode.lookup;
+    final next = isInputMode
         ? SingleBurnPage(
             profile: widget.profile,
             link: link,
+            mode: widget.mode,
             deviceName: candidate.displayName,
           )
         : TableBurnPage(
@@ -232,7 +236,9 @@ class _BurnScanPageState extends State<BurnScanPage> {
           TextField(
             controller: _nameCtrl,
             decoration: InputDecoration(
-              labelText: '名称包含（默认 InnAIO）',
+              labelText: widget.profile.spec.nameKeyword.isEmpty
+                  ? '名称包含（留空 = 列出全部设备）'
+                  : '名称包含（默认 ${widget.profile.spec.nameKeyword}）',
               isDense: true,
               border:
                   OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
@@ -290,9 +296,45 @@ class _BurnScanPageState extends State<BurnScanPage> {
           ),
           if (_scan.error != null) ...[
             const SizedBox(height: 8),
-            Text(
-              _scan.error!,
-              style: theme.textTheme.bodySmall?.copyWith(color: cs.error),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: cs.errorContainer.withValues(alpha: 0.45),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    _scan.error!,
+                    style: theme.textTheme.bodySmall
+                        ?.copyWith(color: cs.onErrorContainer),
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      if (_scan.permission.canOpenSettings)
+                        FilledButton.tonal(
+                          onPressed: BlePermissions.openSettings,
+                          style: FilledButton.styleFrom(
+                            minimumSize: const Size(0, 34),
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                          ),
+                          child: const Text('去系统设置'),
+                        ),
+                      if (_scan.permission.canOpenSettings)
+                        const SizedBox(width: 8),
+                      TextButton(
+                        onPressed: () => _scan.start(),
+                        child: Text(_scan.permission.locationServiceOff
+                            ? '我打开了定位，再试一次'
+                            : '重新检查权限'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
           ],
         ],

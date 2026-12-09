@@ -4,21 +4,23 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 
+import '../series/series_profile.dart';
 import 'burn_config.dart';
 import 'burn_mode.dart';
 import 'burn_protocol.dart';
 
 /// 内置示例表格：让 App 装完就能点开看格式（真实现场用「导入表格」）。
 ///
-/// 列约定：A 序号 / B SM 码 / C 备注 / D HEX 整包 / E 说明。
+/// 列约定（两系列共用一张表，各取各的列）：
+///   A 序号 / B 码 / C 备注 / D 整包(自营 HEX 列) / E 说明 / F 整包(T11 列)
 const String kSampleTableCsv = '''
-序号,SM码,备注,HEX,说明
-1,2603190102400001,示例第1行,FF55AA10F432363033313930313032343030303031,固定头+SN的ASCII
-2,2603190102400002,示例第2行,FF55AA10F432363033313930313032343030303032,固定头+SN的ASCII
-3,2603190102400003,示例第3行,FF55AA10F432363033313930313032343030303033,固定头+SN的ASCII
-4,2603190102400004,示例第4行,FF55AA10F432363033313930313032343030303034,固定头+SN的ASCII
-5,2603190102400005,示例第5行,FF55AA10F432363033313930313032343030303035,固定头+SN的ASCII
-6,2603190102400006,示例第6行,FF55AA10F432363033313930313032343030303036,固定头+SN的ASCII
+序号,码,备注,HEX,说明,整包
+1,2603190102400001,示例第1行,FF55AA10F432363033313930313032343030303031,固定头+SN的ASCII,FF55AA10F432363033313930313032343030303031
+2,2603190102400002,示例第2行,FF55AA10F432363033313930313032343030303032,固定头+SN的ASCII,FF55AA10F432363033313930313032343030303032
+3,2603190102400003,示例第3行,FF55AA10F432363033313930313032343030303033,固定头+SN的ASCII,FF55AA10F432363033313930313032343030303033
+4,2603190102400004,示例第4行,FF55AA10F432363033313930313032343030303034,固定头+SN的ASCII,FF55AA10F432363033313930313032343030303034
+5,2603190102400005,示例第5行,FF55AA10F432363033313930313032343030303035,固定头+SN的ASCII,FF55AA10F432363033313930313032343030303035
+6,2603190102400006,示例第6行,FF55AA10F432363033313930313032343030303036,固定头+SN的ASCII,FF55AA10F432363033313930313032343030303036
 ''';
 
 /// 表格里的一行，按当前模式算出来的「这一行该怎么发」。
@@ -34,7 +36,7 @@ class BurnRowView {
   /// 0 基行号。
   final int index;
 
-  /// 这一行在「码列」里的原文（SN 或 HEX）。
+  /// 这一行「给人看的码」（列表显示 + 判重键）。
   final String code;
 
   /// 实际要发下去的整包（hex，无空格）。
@@ -48,12 +50,12 @@ class BurnRowView {
 }
 
 /// ═══════════════════════════════════════════════════════════════════
-/// 表格仓库 —— 一张表、两套列配置。
+/// 表格仓库 —— **每个系列各存一份表格**，列配置来自各自规格。
 ///
-/// 解析时**整行都留着**，所以现场改「SM 码在第几列 / HEX 在第几列」
+/// 解析时**整行都留着**，所以现场改「码在第几列 / 整包在第几列」
 /// 不用重新导入文件，改完立刻按新列取数。
 ///
-/// 存 `<应用文档目录>/SNBURN/last_table.csv`（导入的表格会复制一份，
+/// 存 `<应用文档目录>/SNBURN/table_<系列>.csv`（导入会复制一份，
 /// 免得原文件被移走后打不开）。
 /// ═══════════════════════════════════════════════════════════════════
 class BurnTable extends ChangeNotifier {
@@ -66,6 +68,7 @@ class BurnTable extends ChangeNotifier {
 
   String _name = '示例表格';
   String? _error;
+  String _loadedFor = '';
 
   List<List<String>> get cells => _cells;
   String get name => _name;
@@ -74,12 +77,16 @@ class BurnTable extends ChangeNotifier {
 
   Future<void>? _loading;
 
-  /// 首次读表格：先确保配置就绪，再决定读哪份。
-  Future<void> loadIfNeeded() => _loading ??= _load();
+  /// 首次读表格：先激活系列配置，再决定读哪份。
+  Future<void> loadIfNeeded(String seriesId, SeriesSpec spec) {
+    if (_loadedFor == seriesId) return Future<void>.value();
+    return _loading ??= _load(seriesId, spec);
+  }
 
-  Future<void> _load() async {
+  Future<void> _load(String seriesId, SeriesSpec spec) async {
     final cfg = BurnConfig.instance;
-    await cfg.load();
+    await cfg.activate(seriesId, spec);
+    _loadedFor = seriesId;
     if (cfg.tablePath.isNotEmpty) {
       final file = File(cfg.tablePath);
       if (await file.exists()) {
@@ -142,7 +149,7 @@ class BurnTable extends ChangeNotifier {
     try {
       final cfg = BurnConfig.instance;
       final base = await _dataDir();
-      final copy = File('${base.path}${Platform.pathSeparator}last_table.csv');
+      final copy = File('${base.path}${Platform.pathSeparator}${cfg.tableFileName}');
       await copy.writeAsBytes(bytes);
       await cfg.update((c) {
         c.tablePath = copy.path;
@@ -163,46 +170,50 @@ class BurnTable extends ChangeNotifier {
     if (index < 0 || index >= _cells.length) return null;
     final cfg = BurnConfig.instance;
     final row = _cells[index];
-    if (mode == BurnMode.tableHex) {
-      final col = cfg.hexCol;
-      final raw = (col >= 0 && col < row.length) ? row[col].trim() : '';
-      if (raw.isEmpty) {
+
+    String cell(int col) =>
+        (col >= 0 && col < row.length) ? row[col].trim() : '';
+
+    if (mode.sendsRawPayload || mode == BurnMode.lookup) {
+      final payloadHex = BurnProtocol.cleanHex(cell(cfg.hexCol));
+      // 显示的码优先取「显示列」，显示列空就用整包列，至少能认出行
+      var code = cell(cfg.displayCol);
+      if (code.isEmpty) code = payloadHex;
+      if (payloadHex.isEmpty) {
         return BurnRowView(
           index: index,
-          code: '',
+          code: code,
           payloadHex: '',
           valid: false,
-          reason: '${BurnConfig.indexToLetter(col)} 列是空的',
+          reason: '${cfg.hexColLetter} 列是空的',
         );
       }
-      if (!BurnProtocol.isHex(raw)) {
+      if (!BurnProtocol.isHex(payloadHex)) {
         return BurnRowView(
           index: index,
-          code: raw,
+          code: code,
           payloadHex: '',
           valid: false,
-          reason: '${BurnConfig.indexToLetter(col)} 列不是合法十六进制',
+          reason: '${cfg.hexColLetter} 列不是合法十六进制',
         );
       }
-      final payload = BurnProtocol.cleanHex(raw);
       return BurnRowView(
         index: index,
-        code: payload,
-        payloadHex: payload,
+        code: code,
+        payloadHex: payloadHex,
         valid: true,
       );
     }
 
-    // single 用不到表格；tableSn 看 SM 码列
-    final col = cfg.snCol;
-    final raw = (col >= 0 && col < row.length) ? row[col].trim() : '';
+    // single 用不到表格；tableSn 看 SM 码列，自己拼包
+    final raw = cell(cfg.snCol);
     if (raw.isEmpty) {
       return BurnRowView(
         index: index,
         code: '',
         payloadHex: '',
         valid: false,
-        reason: '${BurnConfig.indexToLetter(col)} 列是空的',
+        reason: '${cfg.snColLetter} 列是空的',
       );
     }
     final payload = BurnProtocol.bytesToHex(
@@ -216,7 +227,7 @@ class BurnTable extends ChangeNotifier {
     );
   }
 
-  /// 含关键字的行号（在码列上做子串匹配，忽略大小写）。
+  /// 含关键字的行号（在「显示列」上做子串匹配，忽略大小写）。
   List<int> findRows(String keyword, BurnMode mode) {
     final key = keyword.trim().toUpperCase();
     if (key.isEmpty) return const <int>[];
@@ -252,7 +263,7 @@ class BurnTable extends ChangeNotifier {
 
   /// 先按 UTF-8 严格解，失败再用宽松模式。
   ///
-  /// 现场表格可能是 GBK —— 中文表头会变乱码，但 B/D 列的数据是 ASCII，
+  /// 现场表格可能是 GBK —— 中文表头会变乱码，但 B/D/F 列的数据是 ASCII，
   /// 取列不受影响，所以不做编码转换。
   static String _decode(Uint8List bytes) {
     try {

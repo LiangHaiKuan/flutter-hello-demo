@@ -197,11 +197,12 @@ def inject_manifest_ble():
 
 def verify_manifest():
     body = open(MANIFEST, encoding="utf-8").read()
-    for token in ("BLUETOOTH_SCAN", "BLUETOOTH_CONNECT", "CAMERA",
-                  "android.hardware.bluetooth_le"):
+    # ACCESS_FINE_LOCATION 是安卓 11 及以下扫 BLE 的硬要求（12+ 靠 neverForLocation 免掉）
+    for token in ("BLUETOOTH_SCAN", "BLUETOOTH_CONNECT", "ACCESS_FINE_LOCATION",
+                  "CAMERA", "android.hardware.bluetooth_le"):
         if token not in body:
             fail("manifest 校验失败，缺少：%s" % token)
-    print("manifest 校验通过：蓝牙 + 相机权限齐了")
+    print("manifest 校验通过：蓝牙 + 定位(≤安卓11) + 相机权限齐了")
 
 
 def verify(kts, args):

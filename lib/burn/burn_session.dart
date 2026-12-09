@@ -5,10 +5,13 @@ import 'burn_config.dart';
 import 'burn_protocol.dart';
 
 /// ═══════════════════════════════════════════════════════════════════
-/// 一次烧录动作（发 → 等回包 → 补结束指令）。
+/// 一次烧录动作（发 → 等回包 → 需要时补结束指令）。
 ///
 /// 只管"怎么发、怎么判"，不管界面。断不断开由调用方决定
 /// （现场流程是：成功 → 发结束指令 → 断开 → 回搜索页）。
+///
+/// 协议参数全部来自当前系列的 [BurnConfig]，因此自营和 T11 走同一段代码、
+/// 各用各的判定方式和时序。
 /// ═══════════════════════════════════════════════════════════════════
 class BurnSession {
   BurnSession(this.link);
@@ -17,12 +20,10 @@ class BurnSession {
 
   /// 发一包完整数据，等设备回包。
   ///
-  /// [payload] 是已经拼好的整包（SN 模式 = 固定头 + ASCII，HEX 模式 = 表格原文）。
+  /// [payload] 是已经拼好的整包（SN 模式 = 固定头 + ASCII，表格整包模式 = 原文）。
   Future<BurnOutcome> burn(List<int> payload) async {
     final cfg = BurnConfig.instance;
     final sentHex = BurnProtocol.bytesToHex(payload);
-    final received = <int>[];
-    final completer = Completer<BurnVerdict>();
 
     if (!link.isReady) {
       return BurnOutcome(
@@ -32,13 +33,20 @@ class BurnSession {
       );
     }
 
+    final matcher = ReplyMatcher(
+      judge: cfg.spec.judge,
+      okReply: cfg.okReply,
+      failReply: cfg.failReply,
+    );
+    final completer = Completer<BurnVerdict>();
+    // 计时从「开始发送」算，和旧 App 一致
+    final verdictFuture = completer.future.timeout(
+      Duration(milliseconds: cfg.timeoutMs),
+      onTimeout: () => BurnVerdict.timeout,
+    );
+
     final sub = link.inbound.listen((chunk) {
-      received.addAll(chunk);
-      final verdict = BurnProtocol.judge(
-        received,
-        okReply: cfg.okReply,
-        failReply: cfg.failReply,
-      );
+      final verdict = matcher.feed(chunk);
       if (verdict != null && !completer.isCompleted) {
         completer.complete(verdict);
       }
@@ -52,31 +60,38 @@ class BurnSession {
           return BurnOutcome(
             verdict: BurnVerdict.sendError,
             sentHex: sentHex,
-            receivedHex: BurnProtocol.bytesToHex(received),
+            receivedHex: matcher.receivedHex,
             detail: link.error ?? '写入失败',
           );
         }
         await Future<void>.delayed(Duration(milliseconds: cfg.gapMs));
       }
 
-      final verdict = await completer.future.timeout(
-        Duration(milliseconds: cfg.timeoutMs),
-        onTimeout: () => BurnVerdict.timeout,
-      );
+      // 发完至少再等一会（T11 原版 800ms），期间早回包就不用干等
+      if (cfg.minWaitMs > 0) {
+        await Future.any<void>([
+          completer.future,
+          Future<void>.delayed(Duration(milliseconds: cfg.minWaitMs)),
+        ]);
+      }
+
+      final verdict = await verdictFuture;
 
       if (verdict == BurnVerdict.ok) {
-        // 设备已确认写入成功：补发结束指令，让它退出烧录状态
+        // 设备已确认写入成功：有结束指令才补发（自营有，T11 没有）
         await _sendFinish(cfg);
       }
+
+      final note = verdict == BurnVerdict.timeout
+          ? '等了 ${(cfg.timeoutMs / 1000).toStringAsFixed(1)} 秒没收到回包，'
+              '检查设备是否已进老化状态、是否离得太远'
+          : '';
 
       return BurnOutcome(
         verdict: verdict,
         sentHex: sentHex,
-        receivedHex: BurnProtocol.bytesToHex(received),
-        detail: verdict == BurnVerdict.timeout
-            ? '等了 ${(cfg.timeoutMs / 1000).toStringAsFixed(1)} 秒没收到回包，'
-                '检查设备是否已进老化状态、是否离得太远'
-            : '',
+        receivedHex: matcher.receivedHex,
+        detail: note,
       );
     } finally {
       await sub.cancel();

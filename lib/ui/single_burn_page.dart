@@ -7,21 +7,21 @@ import '../burn/burn_history.dart';
 import '../burn/burn_mode.dart';
 import '../burn/burn_protocol.dart';
 import '../burn/burn_session.dart';
+import '../burn/burn_table.dart';
 import '../scan_input/scan_input.dart';
 import '../series/series_profile.dart';
 import 'burn_scan_page.dart';
 import 'widgets/burn_widgets.dart';
 
 /// ═══════════════════════════════════════════════════════════════════
-/// 四楼：单个号码烧录。
+/// 四楼：输入型烧录页（两种模式共用一套界面）。
 ///
-/// 连上就进这个页面，布局照旧 uni app 的录入页：
-///   第 1 部分 输入框 + 右边相机（手动输入 / 扫码自动填）
-///   第 2 部分 烧录按钮
-///   第 3 部分 已成功烧录日志
+///   [BurnMode.single]（自营）：
+///     输入/扫码一个 SN → 自己拼包（固定头 + ASCII）→ 发 → 成功后断开回搜索页。
 ///
-/// 发的数据是自己拼的：`FF 55 AA 10 F4` + SN 的 ASCII。
-/// 设备回成功 → 补发结束指令 → 断开 → 回搜索页继续下一台。
+///   [BurnMode.lookup]（T11，照旧 App 的"扫码输入"）：
+///     输入码片段 → 在表格「码列」里查唯一一行 → 发那一行现成的整包；
+///     成功后**不断开**，清空输入框接着烧下一台。
 /// ═══════════════════════════════════════════════════════════════════
 class SingleBurnPage extends StatefulWidget {
   const SingleBurnPage({
@@ -29,11 +29,13 @@ class SingleBurnPage extends StatefulWidget {
     required this.profile,
     required this.link,
     required this.deviceName,
+    required this.mode,
   });
 
   final SeriesProfile profile;
   final BleLink link;
   final String deviceName;
+  final BurnMode mode;
 
   @override
   State<SingleBurnPage> createState() => _SingleBurnPageState();
@@ -42,15 +44,20 @@ class SingleBurnPage extends StatefulWidget {
 class _SingleBurnPageState extends State<SingleBurnPage> {
   final _ctrl = TextEditingController();
   final _focus = FocusNode();
-  final List<({String sn, String time})> _logs = [];
+  final List<({String code, String time})> _logs = [];
   bool _burning = false;
 
   BurnConfig get cfg => BurnConfig.instance;
+  BurnTable get table => BurnTable.instance;
+
+  /// 是否是「查表」模式（T11 扫码输入）。
+  bool get _isLookup => widget.mode == BurnMode.lookup;
 
   @override
   void initState() {
     super.initState();
     _ctrl.addListener(_onInputChanged);
+    if (_isLookup) table.loadIfNeeded(widget.profile.id, widget.profile.spec);
   }
 
   @override
@@ -66,14 +73,35 @@ class _SingleBurnPageState extends State<SingleBurnPage> {
 
   void _onInputChanged() => setState(() {});
 
-  String get _sn => _ctrl.text.trim();
+  String get _input => _ctrl.text.trim();
+
+  /// 查表模式下的匹配行号（0/多 都算没定位到唯一一台）。
+  List<int> get _matches =>
+      _isLookup ? table.findRows(_input, BurnMode.lookup) : const <int>[];
+
+  /// 查表模式：唯一匹配的那一行（其余情况 null）。
+  BurnRowView? get _matchedRow {
+    final m = _matches;
+    if (m.length != 1) return null;
+    return table.rowView(m.first, BurnMode.lookup);
+  }
 
   /// 实时预览要发出去的整包（现场核对用）。
   String get _previewHex {
-    if (_sn.isEmpty) return '';
+    if (_input.isEmpty) return '';
+    if (_isLookup) return _matchedRow?.payloadHex ?? '';
     return BurnProtocol.bytesToHex(
-      BurnProtocol.buildSnPayload(cfg.headerHex, _sn),
+      BurnProtocol.buildSnPayload(cfg.headerHex, _input),
     );
+  }
+
+  /// 输入框下的辅助提示。
+  String? get _hint {
+    if (!_isLookup || _input.isEmpty) return null;
+    final m = _matches;
+    if (m.isEmpty) return '表格里没有匹配的码';
+    if (m.length > 1) return '匹配到 ${m.length} 行，请再多输几位';
+    return '补全为：${table.rowView(m.first, BurnMode.lookup)?.code ?? ''}';
   }
 
   void _toast(String message) {
@@ -95,9 +123,9 @@ class _SingleBurnPageState extends State<SingleBurnPage> {
 
   Future<void> _burn() async {
     if (_burning) return;
-    final sn = _sn;
-    if (sn.isEmpty) {
-      _toast('先输入或扫一个 SN');
+    final input = _input;
+    if (input.isEmpty) {
+      _toast(_isLookup ? '先输入或扫一个号码' : '先输入或扫一个 SN');
       return;
     }
     if (!widget.link.isReady) {
@@ -105,13 +133,38 @@ class _SingleBurnPageState extends State<SingleBurnPage> {
       return;
     }
 
-    // 同一个 SN 烧过就提醒一次，避免现场重复写
-    if (BurnHistory.instance.isCodeBurned(BurnMode.single, sn)) {
+    // 要发的整包 + 这一笔记录的码
+    final List<int> payload;
+    final String code;
+    if (_isLookup) {
+      final m = _matches;
+      if (m.isEmpty) {
+        _toast('表格里没查到「$input」，检查号码或表格');
+        return;
+      }
+      if (m.length > 1) {
+        _toast('匹配到 ${m.length} 行，请输入更完整的号码');
+        return;
+      }
+      final row = table.rowView(m.first, BurnMode.lookup);
+      if (row == null || !row.valid) {
+        _toast(row?.reason.isNotEmpty == true ? row!.reason : '这一行不能烧');
+        return;
+      }
+      payload = BurnProtocol.buildRawPayload(row.payloadHex);
+      code = row.code;
+    } else {
+      payload = BurnProtocol.buildSnPayload(cfg.headerHex, input);
+      code = input;
+    }
+
+    // 同一个码烧过就提醒一次，避免现场重复写
+    if (BurnHistory.instance.isCodeBurned(widget.mode, code)) {
       final go = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: const Text('这个 SN 烧过了'),
-          content: Text('$sn\n在「烧录数据」里有记录。确定再烧一遍？'),
+          title: const Text('这个号码烧过了'),
+          content: Text('$code\n在「烧录数据」里有记录。确定再烧一遍？'),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(ctx).pop(false),
@@ -128,20 +181,40 @@ class _SingleBurnPageState extends State<SingleBurnPage> {
     }
 
     setState(() => _burning = true);
-    final payload = BurnProtocol.buildSnPayload(cfg.headerHex, sn);
     final outcome = await BurnSession(widget.link).burn(payload);
     if (!mounted) return;
     setState(() => _burning = false);
 
     if (outcome.isOk) {
-      await BurnHistory.instance.markBurned(BurnMode.single, sn);
+      await BurnHistory.instance.markBurned(widget.mode, code);
       if (!mounted) return;
-      final time = BurnHistory.nowText();
-      _logs.insert(0, (sn: sn, time: time));
-      _ctrl.clear();
-      _focus.requestFocus();
+      _logs.insert(0, (code: code, time: BurnHistory.nowText()));
 
-      final msg = 'SN $sn 已写入\n设备回包：${outcome.receivedHex}';
+      final msg = '号码 $code 已写入\n设备回包：${outcome.receivedHex}';
+
+      // 查表模式：保持连接，留在原页接着烧
+      if (cfg.spec.keepConnected) {
+        _ctrl.clear();
+        _focus.requestFocus();
+        await showDialog<void>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            icon: Icon(Icons.check_circle,
+                color: Colors.green.shade600, size: 40),
+            title: const Text('烧录成功'),
+            content: Text(msg),
+            actions: [
+              FilledButton(
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: const Text('继续烧下一台'),
+              ),
+            ],
+          ),
+        );
+        return;
+      }
+
+      _ctrl.clear();
       final link = widget.link;
       await link.disconnect();
       if (!mounted) return;
@@ -149,7 +222,7 @@ class _SingleBurnPageState extends State<SingleBurnPage> {
         MaterialPageRoute(
           builder: (_) => BurnScanPage(
             profile: widget.profile,
-            mode: BurnMode.single,
+            mode: widget.mode,
             successMessage: msg,
           ),
         ),
@@ -192,8 +265,8 @@ class _SingleBurnPageState extends State<SingleBurnPage> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('单个号码烧录'),
-        backgroundColor: theme.colorScheme.surface,
+        title: Text(widget.mode.label),
+        backgroundColor: cs.surface,
         surfaceTintColor: Colors.transparent,
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(1),
@@ -224,12 +297,13 @@ class _SingleBurnPageState extends State<SingleBurnPage> {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final preview = _previewHex;
+    final hint = _hint;
 
     return BurnCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          BurnCardTitle(index: 1, title: '单个号码烧录', accent: accent),
+          BurnCardTitle(index: 1, title: widget.mode.label, accent: accent),
           const SizedBox(height: 10),
           Row(
             children: [
@@ -239,20 +313,22 @@ class _SingleBurnPageState extends State<SingleBurnPage> {
                   focusNode: _focus,
                   autofocus: true,
                   textInputAction: TextInputAction.done,
-                  style: const TextStyle(
-                      fontFamily: 'monospace', fontSize: 16),
+                  style:
+                      const TextStyle(fontFamily: 'monospace', fontSize: 16),
                   inputFormatters: [
                     FilteringTextInputFormatter.deny(RegExp(r'\s')),
                   ],
                   decoration: InputDecoration(
-                    hintText: '手动输入 SN，如 2603190102400001',
+                    hintText: _isLookup
+                        ? '输入号码片段，如 35E545 / 260319'
+                        : '手动输入 SN，如 2603190102400001',
                     isDense: true,
                     contentPadding: const EdgeInsets.symmetric(
                         horizontal: 12, vertical: 14),
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(10),
                     ),
-                    suffixIcon: _sn.isEmpty
+                    suffixIcon: _input.isEmpty
                         ? null
                         : IconButton(
                             icon: const Icon(Icons.clear, size: 18),
@@ -277,6 +353,15 @@ class _SingleBurnPageState extends State<SingleBurnPage> {
               ),
             ],
           ),
+          if (hint != null) ...[
+            const SizedBox(height: 6),
+            Text(
+              hint,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: hint.startsWith('补全为') ? accent : cs.error,
+              ),
+            ),
+          ],
           const SizedBox(height: 10),
           Container(
             width: double.infinity,
@@ -289,13 +374,17 @@ class _SingleBurnPageState extends State<SingleBurnPage> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '将要发送（${preview.length ~/ 2} 字节）',
+                  preview.isEmpty
+                      ? '将要发送'
+                      : '将要发送（${preview.length ~/ 2} 字节）',
                   style: theme.textTheme.labelSmall?.copyWith(color: cs.outline),
                 ),
                 const SizedBox(height: 4),
                 SelectableText(
                   preview.isEmpty
-                      ? '固定头 ${BurnProtocol.prettyHex(cfg.headerHex)} + SN 的 ASCII'
+                      ? (_isLookup
+                          ? '从表格里查到这个号码对应的整包'
+                          : '固定头 ${BurnProtocol.prettyHex(cfg.headerHex)} + SN 的 ASCII')
                       : BurnProtocol.prettyHex(preview),
                   style: const TextStyle(
                     fontFamily: 'monospace',
@@ -312,6 +401,15 @@ class _SingleBurnPageState extends State<SingleBurnPage> {
   }
 
   Widget _buildBurnCard(BuildContext context, Color accent) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final finish = BurnProtocol.prettyHex(cfg.finishHex);
+    final note = cfg.spec.keepConnected
+        ? '成功后留在本页、保持连接，清空输入框直接烧下一台。'
+        : (finish.isEmpty
+            ? '成功后自动断开，回到搜索页连下一台。'
+            : '成功后会补发结束指令 $finish 并自动断开，回到搜索页连下一台。');
+
     return BurnCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -322,7 +420,7 @@ class _SingleBurnPageState extends State<SingleBurnPage> {
             width: double.infinity,
             height: 50,
             child: FilledButton.icon(
-              onPressed: (_burning || _sn.isEmpty || !widget.link.isReady)
+              onPressed: (_burning || _input.isEmpty || !widget.link.isReady)
                   ? null
                   : _burn,
               icon: _burning
@@ -342,13 +440,7 @@ class _SingleBurnPageState extends State<SingleBurnPage> {
             ),
           ),
           const SizedBox(height: 8),
-          Text(
-            '成功后会补发结束指令 ${BurnProtocol.prettyHex(cfg.finishHex)} 并自动断开，'
-            '回到搜索页连下一台。',
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: Theme.of(context).colorScheme.outline,
-                ),
-          ),
+          Text(note, style: theme.textTheme.bodySmall?.copyWith(color: cs.outline)),
         ],
       ),
     );
@@ -373,8 +465,7 @@ class _SingleBurnPageState extends State<SingleBurnPage> {
               padding: const EdgeInsets.symmetric(vertical: 18),
               child: Center(
                 child: Text('暂无',
-                    style: theme.textTheme.bodySmall
-                        ?.copyWith(color: cs.outline)),
+                    style: theme.textTheme.bodySmall?.copyWith(color: cs.outline)),
               ),
             )
           else
@@ -388,7 +479,7 @@ class _SingleBurnPageState extends State<SingleBurnPage> {
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text(
-                        log.sn,
+                        log.code,
                         style: const TextStyle(
                             fontFamily: 'monospace', fontSize: 13),
                       ),

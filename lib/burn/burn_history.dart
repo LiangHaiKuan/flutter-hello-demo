@@ -69,7 +69,8 @@ class BurnHistory extends ChangeNotifier {
   bool isCodeBurned(BurnMode mode, String code) =>
       isBurned(_keyOf(mode, code));
 
-  static String _keyOf(BurnMode mode, String code) =>
+  /// 判重键带系列：两个系列烧同样的码互不影响。
+  static String _keyOf(BurnMode mode, String code) => '${BurnConfig.instance.seriesId}:'
       '${mode.name}:${BurnProtocol.normalizeCode(code)}';
 
   static String nowText() {
