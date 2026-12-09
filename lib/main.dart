@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'burn/burn_history.dart';
@@ -17,6 +18,26 @@ import 'ui/series_select_page.dart';
 /// ═══════════════════════════════════════════════════════════════════
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // Release 包某个控件崩了，默认是一片灰屏 —— 现场完全没法查。
+  // 换成「浅红底 + 出错原因」，截图发过来就能定位是哪一行出的问题。
+  ErrorWidget.builder = (FlutterErrorDetails details) {
+    return Container(
+      color: const Color(0xFFFFEBEE),
+      padding: const EdgeInsets.all(14),
+      alignment: Alignment.topLeft,
+      child: SingleChildScrollView(
+        child: Text(
+          '界面出错了（把这段截图发给开发）：\n\n${details.exceptionAsString()}',
+          style: const TextStyle(
+            color: Color(0xFFB71C1C),
+            fontSize: 12,
+            height: 1.45,
+          ),
+        ),
+      ),
+    );
+  };
 
   // 先把落盘的配置读起来，进页面不用等
   ScanInput.config.load();

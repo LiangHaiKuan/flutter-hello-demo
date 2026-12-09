@@ -8,14 +8,29 @@
 /// ═══════════════════════════════════════════════════════════════════
 library;
 
-const String kAppVersionName = '1.1.0';
-const int kAppVersionCode = 2;
+const String kAppVersionName = '1.2.0';
+const int kAppVersionCode = 3;
 
 /// App 名称（界面标题用）。
 const String kAppName = 'SN烧录';
 
 /// 各版本更新内容（新版在最前面）。
 const List<AppRelease> kAppReleases = <AppRelease>[
+  AppRelease(
+    version: '1.2.0',
+    code: 3,
+    date: '2026-12-09',
+    items: <String>[
+      '修复导入 .xlsx 生产表格后「D 列 / B 列没数据」：现在直接解析 Excel（不再是只认 CSV）',
+      '修复「表格烧录(SN)」连上设备后白屏：码里混进非 ASCII 字符不再让界面崩',
+      '表格支持 .xlsx / .csv；旧版 .xls 会明确提示另存为 .xlsx',
+      '2 楼显示列体检：A~L 每列到底有多少行数据，一眼看出列号配错没',
+      '4 楼表头显示「取 X 列 · 共 N 行 · 该列有 M 行数据」，列全空时直接告诉你改哪一列',
+      '表格烧录续烧：上次烧到第 10 行，下次连上直接从第 11 行开始（两系列都适用）',
+      '从烧录界面返回时先断开蓝牙再退出（点返回 / 系统返回都一样）',
+      '界面出错不再是一片灰屏，会显示具体原因（方便现场截图排查）',
+    ],
+  ),
   AppRelease(
     version: '1.1.0',
     code: 2,

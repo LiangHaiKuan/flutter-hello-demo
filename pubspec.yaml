@@ -1,7 +1,7 @@
 name: sn_burn
 description: "SN 烧录：自营 / T11 系列 · 单个号码 / 表格(SN) / 表格(HEX) 三种烧录入口"
 publish_to: 'none'
-version: 1.1.0+2
+version: 1.2.0+3
 
 environment:
   sdk: '>=3.0.0 <4.0.0'
@@ -24,8 +24,9 @@ dependencies:
   path_provider: ^2.1.4
   # 扫码成功提示音
   audioplayers: ^6.1.0
-  # 表格 CSV 导入
+  # 表格导入：CSV 直接读，.xlsx 解压读（现场生产表格就是 Excel）
   file_picker: ^10.3.3
+  archive: ^3.6.1
 
 dev_dependencies:
   flutter_test:

@@ -111,8 +111,11 @@ class BurnConfig extends ChangeNotifier {
   /// 数据目录绝对路径（表格副本、记录都放这里）。
   Future<String> dataDirPath() async => (await _dir()).path;
 
-  /// 本系列的表格副本文件名（两系列各存各的）。
-  String get tableFileName => 'table_$seriesId.csv';
+  /// 本系列的表格副本文件名（两系列各存各的；扩展名按导入文件走）。
+  String tableFileNameFor(String ext) =>
+      'table_$seriesId${ext.isEmpty ? '.csv' : ext}';
+
+  String get tableFileName => tableFileNameFor('.csv');
 
   /// 激活某个系列：切配置 + 读盘。同一个系列重复调用只做一次。
   Future<void> activate(String id, SeriesSpec seriesSpec) {

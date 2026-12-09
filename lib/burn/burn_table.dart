@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:archive/archive.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 
@@ -52,10 +53,15 @@ class BurnRowView {
 /// ═══════════════════════════════════════════════════════════════════
 /// 表格仓库 —— **每个系列各存一份表格**，列配置来自各自规格。
 ///
+/// 支持两种源文件：
+///   - `.csv` / `.txt`：按逗号切（与生产表格一致）；
+///   - `.xlsx`：直接解压读表格（数字按原始文本取，不会被转成科学计数法，
+///     SN 长数字不会丢精度；空单元格按列字母补齐，列不会错位）。
+///
 /// 解析时**整行都留着**，所以现场改「码在第几列 / 整包在第几列」
 /// 不用重新导入文件，改完立刻按新列取数。
 ///
-/// 存 `<应用文档目录>/SNBURN/table_<系列>.csv`（导入会复制一份，
+/// 存 `<应用文档目录>/SNBURN/table_<系列>.<原扩展名>`（导入会复制一份，
 /// 免得原文件被移走后打不开）。
 /// ═══════════════════════════════════════════════════════════════════
 class BurnTable extends ChangeNotifier {
@@ -92,7 +98,7 @@ class BurnTable extends ChangeNotifier {
       if (await file.exists()) {
         try {
           final bytes = await file.readAsBytes();
-          final rows = parseCsv(_decode(bytes));
+          final rows = _parseBytes(bytes, cfg.tablePath);
           if (rows.isNotEmpty) {
             _cells = rows;
             _name = cfg.tableName.isEmpty ? '已导入表格' : cfg.tableName;
@@ -100,6 +106,7 @@ class BurnTable extends ChangeNotifier {
             notifyListeners();
             return;
           }
+          _error = '上次导入的表格解析不出数据行';
         } catch (e) {
           _error = '上次的表格读取失败：$e';
         }
@@ -121,7 +128,7 @@ class BurnTable extends ChangeNotifier {
     });
   }
 
-  /// 弹系统文件选择器导入 CSV。
+  /// 弹系统文件选择器导入表格（.xlsx / .csv / .txt）。
   ///
   /// 返回 true = 导入成功；false = 用户取消；抛异常由上层弹窗。
   Future<bool> importFile() async {
@@ -136,10 +143,16 @@ class BurnTable extends ChangeNotifier {
       bytes = await File(f.path!).readAsBytes();
     }
     if (bytes == null) throw Exception('读不到文件内容');
+    if (_isOldXls(bytes, f.name)) {
+      throw Exception('这是旧版 .xls 格式（加密的二进制表格），解析不了。\n'
+          '请在 Excel / WPS 里「另存为」.xlsx 或 .csv 再导入。');
+    }
 
-    final text = _decode(bytes);
-    final rows = parseCsv(text);
-    if (rows.isEmpty) throw Exception('表格里没有数据行（第一行按表头跳过）');
+    final rows = _parseBytes(bytes, f.name);
+    if (rows.isEmpty) {
+      throw Exception('这个文件里没有数据行。\n'
+          '（表格第一行当表头跳过，第二行开始才算数据）');
+    }
 
     _cells = rows;
     _name = f.name;
@@ -149,7 +162,9 @@ class BurnTable extends ChangeNotifier {
     try {
       final cfg = BurnConfig.instance;
       final base = await _dataDir();
-      final copy = File('${base.path}${Platform.pathSeparator}${cfg.tableFileName}');
+      final ext = _extOf(f.name);
+      final copy = File(
+          '${base.path}${Platform.pathSeparator}${cfg.tableFileNameFor(ext)}');
       await copy.writeAsBytes(bytes);
       await cfg.update((c) {
         c.tablePath = copy.path;
@@ -161,6 +176,29 @@ class BurnTable extends ChangeNotifier {
 
     notifyListeners();
     return true;
+  }
+
+  /// 各列「有数据的行数」（下标 = 0 基列号），给现场核对列号用。
+  ///
+  /// 例：返回 [1054, 1054, 0, 980] 表示 A 列 1054 行有值、C 列全空。
+  List<int> columnFillCount({int maxCols = 12}) {
+    final counts = List<int>.filled(maxCols, 0);
+    for (final row in _cells) {
+      for (var i = 0; i < maxCols && i < row.length; i++) {
+        if (row[i].trim().isNotEmpty) counts[i]++;
+      }
+    }
+    return counts;
+  }
+
+  /// 某一列有数据的行数（超范围返回 0）。
+  int fillCountOf(int col) {
+    if (col < 0) return 0;
+    var n = 0;
+    for (final row in _cells) {
+      if (col < row.length && row[col].trim().isNotEmpty) n++;
+    }
+    return n;
   }
 
   /// 按当前列配置，取第 [index] 行（0 基）。
@@ -240,30 +278,337 @@ class BurnTable extends ChangeNotifier {
     return out;
   }
 
+  /// 精确匹配某个码所在的行（找不到 -1）。续烧定位用。
+  int indexOfCode(String code, BurnMode mode) {
+    final key = BurnProtocol.normalizeCode(code);
+    if (key.isEmpty) return -1;
+    for (var i = 0; i < _cells.length; i++) {
+      final view = rowView(i, mode);
+      if (view == null || !view.valid) continue;
+      if (BurnProtocol.normalizeCode(view.code) == key) return i;
+    }
+    return -1;
+  }
+
+  // ── 解析入口 ──────────────────────────────────────────────────
+
+  /// 按文件内容（不是扩展名）判断格式，返回数据行。
+  ///
+  /// xlsx 是 zip，头两字节固定 `PK`；其余按文本 CSV 处理。
+  static List<List<String>> _parseBytes(Uint8List bytes, String name) {
+    if (bytes.length >= 2 && bytes[0] == 0x50 && bytes[1] == 0x4B) {
+      return parseXlsx(bytes);
+    }
+    return parseCsv(_decode(bytes));
+  }
+
+  static bool _isOldXls(Uint8List bytes, String name) {
+    final lower = name.toLowerCase();
+    if (!lower.endsWith('.xls')) return false;
+    // 旧版 .xls 是 OLE 复合文档，头 8 字节 D0 CF 11 E0
+    return bytes.length > 8 &&
+        bytes[0] == 0xD0 &&
+        bytes[1] == 0xCF &&
+        bytes[2] == 0x11 &&
+        bytes[3] == 0xE0;
+  }
+
+  static String _extOf(String fileName) {
+    final i = fileName.lastIndexOf('.');
+    if (i < 0 || i == fileName.length - 1) return '.csv';
+    final ext = fileName.substring(i).toLowerCase();
+    if (ext == '.xlsx' || ext == '.csv' || ext == '.txt') return ext;
+    return '.csv';
+  }
+
   // ── CSV ──────────────────────────────────────────────────────
 
-  /// 解析 CSV：首行当表头跳过，空行跳过，单元格去首尾空格。
+  /// 解析 CSV：空行跳过，单元格去首尾空格。
   ///
   /// 只按逗号切（和生产表格一致，不支持引号内逗号）。
+  /// 表头/大标题由 [_dropLeadingHeaderRows] 统一判断（和 xlsx 一套规则），
+  /// 所以「没有表头、第一行就是数据」的表格也不会被误吃一行。
   static List<List<String>> parseCsv(String text) {
-    final lines = text.replaceAll('\r\n', '\n').replaceAll('\r', '\n').split('\n');
+    final lines =
+        text.replaceAll('\r\n', '\n').replaceAll('\r', '\n').split('\n');
     final out = <List<String>>[];
     var first = true;
     for (var line in lines) {
       if (first) {
         first = false;
         if (line.startsWith('\uFEFF')) line = line.substring(1);
-        continue; // 表头
       }
       if (line.trim().isEmpty) continue;
       out.add(line.split(',').map((e) => e.trim()).toList());
     }
-    return out;
+    return _dropLeadingHeaderRows(out);
   }
+
+  // ── XLSX ─────────────────────────────────────────────────────
+
+  /// 解析 .xlsx（zip + xml），取第一个工作表。
+  ///
+  /// 数字单元格直接取 xml 原文（不会变成 `2.6E+15`），
+  /// 空单元格按 `r="B2"` 里的列字母补位，所以列永远不会错位。
+  static List<List<String>> parseXlsx(Uint8List bytes) {
+    Archive archive;
+    try {
+      archive = ZipDecoder().decodeBytes(bytes);
+    } catch (e) {
+      throw Exception('这个 .xlsx 解不开（文件可能损坏或加密了）：$e');
+    }
+
+    // 1) 共享字符串表
+    final shared = <String>[];
+    final sst = _entryText(archive, 'xl/sharedStrings.xml');
+    if (sst != null) {
+      for (final si in RegExp(r'<si[\s\S]*?</si>').allMatches(sst)) {
+        shared.add(_textOf(si.group(0)!));
+      }
+    }
+
+    // 2) 第一个工作表（优先 workbook.xml 里排第一的那个）
+    final sheet = _firstSheetXml(archive);
+    if (sheet == null) throw Exception('.xlsx 里找不到工作表');
+
+    final rows = <List<String>>[];
+    for (final row in RegExp(r'<row[^>]*>([\s\S]*?)</row>').allMatches(sheet)) {
+      final body = row.group(1) ?? '';
+      final cells = <int, String>{};
+      var maxCol = -1;
+      for (final c in RegExp(r'<c([^>]*?)(?:/>|>([\s\S]*?)</c>)').allMatches(body)) {
+        final attrs = c.group(1) ?? '';
+        final inner = c.group(2) ?? '';
+        final ref = RegExp(r'r="([A-Z]+)\d+"').firstMatch(attrs)?.group(1);
+        final col = ref == null ? cells.length : _colIndex(ref);
+        final type = RegExp(r't="([^"]+)"').firstMatch(attrs)?.group(1);
+        final text = _cellText(type, inner, shared);
+        cells[col] = text;
+        if (col > maxCol) maxCol = col;
+      }
+      if (maxCol < 0) {
+        rows.add(<String>[]);
+        continue;
+      }
+      final list = List<String>.filled(maxCol + 1, '');
+      cells.forEach((col, v) {
+        if (col >= 0 && col < list.length) list[col] = v;
+      });
+      rows.add(list);
+    }
+
+    // 去掉整行全空
+    final cleaned = rows.where((r) => r.any((e) => e.trim().isNotEmpty)).toList();
+    return _dropLeadingHeaderRows(cleaned);
+  }
+
+  static String _cellText(String? type, String inner, List<String> shared) {
+    final v = RegExp(r'<v>([\s\S]*?)</v>').firstMatch(inner)?.group(1);
+    switch (type) {
+      case 's': // 共享字符串
+        final idx = int.tryParse((v ?? '').trim());
+        if (idx != null && idx >= 0 && idx < shared.length) return shared[idx];
+        return '';
+      case 'inlineStr':
+      case 'str':
+        return _textOf(inner);
+      case 'b':
+        return (v ?? '').trim() == '1' ? 'TRUE' : 'FALSE';
+      case 'e':
+        return '';
+      default:
+        // 数字 / 日期：**保留原文**，避免大整数被转成科学计数法
+        return (v ?? '').replaceAll('&lt;', '<').replaceAll('&gt;', '>')
+            .replaceAll('&amp;', '&').trim();
+    }
+  }
+
+  /// `<si>` / `<is>` 里的可见文本（多个 `<t>` 拼起来，忽略拼音注释）。
+  static String _textOf(String xml) {
+    final clean = xml.replaceAll(RegExp(r'<rPh[\s\S]*?</rPh>'), '');
+    final buf = StringBuffer();
+    for (final t in RegExp(r'<t[^>]*>([\s\S]*?)</t>').allMatches(clean)) {
+      buf.write(t.group(1));
+    }
+    var s = buf.toString();
+    if (s.isEmpty) {
+      final m = RegExp(r'<t[^>]*/>').hasMatch(clean);
+      if (m) return '';
+    }
+    s = s
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>')
+        .replaceAll('&quot;', '"')
+        .replaceAll('&apos;', "'")
+        .replaceAll('&amp;', '&');
+    return s.trim();
+  }
+
+  /// 列字母 → 0 基下标（`B` → 1，`AA` → 26）。
+  static int _colIndex(String letters) {
+    var idx = 0;
+    for (var i = 0; i < letters.length; i++) {
+      idx = idx * 26 + (letters.codeUnitAt(i) - 64);
+    }
+    return idx - 1;
+  }
+
+  /// 找到第一个工作表的 xml 文本。
+  static String? _firstSheetXml(Archive archive) {
+    // workbook.xml → <sheet name="..." sheetId="1" r:id="rId1"/>
+    // rels 文件 → rId1 对应 worksheets/sheet1.xml
+    var target = 'xl/worksheets/sheet1.xml';
+    final wb = _entryText(archive, 'xl/workbook.xml');
+    final rels = _entryText(archive, 'xl/_rels/workbook.xml.rels');
+    if (wb != null && rels != null) {
+      final rid = RegExp(r'<sheet\b[^>]*r:id="([^"]+)"')
+          .firstMatch(wb)
+          ?.group(1);
+      if (rid != null) {
+        for (final rel
+            in RegExp(r'<Relationship\b[^>]*/>').allMatches(rels)) {
+          final tag = rel.group(0)!;
+          if (!tag.contains('"$rid"')) continue;
+          final path = RegExp(r'Target="([^"]+)"').firstMatch(tag)?.group(1);
+          if (path == null) continue;
+          target = path.startsWith('/') ? path.substring(1) : 'xl/$path';
+          break;
+        }
+      }
+    }
+    final direct = _entryText(archive, target);
+    if (direct != null) return direct;
+    // 兜底：随便找一个 sheet xml
+    for (final f in archive.files) {
+      if (f.name.startsWith('xl/worksheets/') && f.name.endsWith('.xml')) {
+        final t = _entryText(archive, f.name);
+        if (t != null) return t;
+      }
+    }
+    return null;
+  }
+
+  static String? _entryText(Archive archive, String name) {
+    ArchiveFile? hit;
+    for (final f in archive.files) {
+      if (f.name == name) {
+        hit = f;
+        break;
+      }
+    }
+    if (hit == null) return null;
+    List<int>? bytes;
+    try {
+      bytes = hit.readBytes();
+    } catch (_) {
+      bytes = null;
+    }
+    bytes ??= (hit.content is List<int>)
+        ? (hit.content as List<int>)
+        : null;
+    if (bytes == null) return null;
+    return utf8.decode(bytes, allowMalformed: true);
+  }
+
+  /// 丢掉开头「不像数据」的行（大标题 / 表头），最多 3 行。
+  ///
+  /// 生产线表格常见两种开头：
+  ///   第 1 行 `A4+ SN号1100个生产文件`（只有一个格有字）
+  ///   第 2 行 `设备ID | 设备序列号 | 测试架烧录 | 蓝牙烧录 …`
+  /// 判定靠三条，任一条命中就算表头：
+  ///   1. 整行只有一格有字（且不是长 hex）→ 大标题；
+  ///   2. 一半以上的格含表头词（序号/SN/码/HEX/备注/设备/序列号/烧录…）；
+  ///   3. 这一行有中文，而**下一行同样的列一个中文都没有** → 中文只在表头出现。
+  /// 第 3 条是关键：数据行（SN / hex / 批号）基本不含中文，
+  /// 所以「设备序列号」这种表头也能认出来，不会当成一个码去烧。
+  static List<List<String>> _dropLeadingHeaderRows(List<List<String>> rows) {
+    if (rows.isEmpty) return rows;
+
+    var totalCells = 0;
+    for (final r in rows) {
+      totalCells += r.where((e) => e.trim().isNotEmpty).length;
+    }
+    final avgFilled = totalCells / rows.length;
+    final allowSingleAsTitle = avgFilled >= 2.0;
+
+    var start = 0;
+    while (start < rows.length && start < 3) {
+      final row = rows[start];
+      final next = start + 1 < rows.length ? rows[start + 1] : null;
+      if (!_isHeaderLike(row, next, allowSingleAsTitle)) break;
+      start++;
+    }
+    return rows.sublist(start);
+  }
+
+  static const List<String> _headerKeywords = [
+    '序号', 'sn', 'sn号', '码', 'hex', '报文', '备注', 'mac', '说明',
+    '名称', '型号', '时间', '设备', '序列号', '烧录', '批号', '测试', '编码',
+  ];
+
+  static bool _isHeaderLike(
+    List<String> row,
+    List<String>? next,
+    bool allowSingleAsTitle,
+  ) {
+    final filled = <int, String>{};
+    for (var i = 0; i < row.length; i++) {
+      final v = row[i].trim();
+      if (v.isNotEmpty) filled[i] = v;
+    }
+    if (filled.isEmpty) return false;
+
+    // 1) 大标题：整行只有一格有字，且那格不像数据（长 hex / 有逗号）
+    if (filled.length == 1 && allowSingleAsTitle) {
+      final only = filled.values.first.toLowerCase();
+      final looksData =
+          RegExp(r'^[0-9a-f]{6,}$').hasMatch(only) || only.contains(',');
+      if (!looksData) return true;
+    }
+
+    // 2) 表头词过半
+    final hits = filled.values
+        .where((v) => _headerKeywords.any((k) => v.toLowerCase().contains(k)))
+        .length;
+    if (hits * 2 >= filled.length) return true;
+
+    // 3) 某列「这一行是纯中文短语，下一行同一列不含中文」→ 表头
+    //
+    // 生产表头长这样：设备ID | 设备序列号 | 测试架烧录 | 蓝牙烧录 | 代理商 | 批号
+    // 数据行里虽然也有中文（代理商「灵犀汇联」），但下一行同一列**仍然是中文**，
+    // 所以只认「中文只出现在这一行」的列，不会被代理商列带偏。
+    if (next == null) return false;
+    for (final e in filled.entries) {
+      if (!_isCjkOnly(e.value)) continue;
+      final below = e.key < next.length ? next[e.key].trim() : '';
+      if (!_hasChinese(below)) return true;
+    }
+    return false;
+  }
+
+  /// 整串是不是「纯中文短语」（允许空格和全角标点）。
+  static bool _isCjkOnly(String s) {
+    var hasCn = false;
+    for (final r in s.trim().runes) {
+      if (r >= 0x4E00 && r <= 0x9FFF) {
+        hasCn = true;
+        continue;
+      }
+      if (r == 0x20 || (r >= 0x3000 && r <= 0x303F) ||
+          (r >= 0xFF00 && r <= 0xFF65)) {
+        continue;
+      }
+      return false;
+    }
+    return hasCn;
+  }
+
+  static bool _hasChinese(String s) =>
+      RegExp(r'[\u4e00-\u9fa5]').hasMatch(s);
 
   /// 先按 UTF-8 严格解，失败再用宽松模式。
   ///
-  /// 现场表格可能是 GBK —— 中文表头会变乱码，但 B/D/F 列的数据是 ASCII，
+  /// 现场表格可能是 GBK —— 中文表头会变乱码，但码列的数据是 ASCII，
   /// 取列不受影响，所以不做编码转换。
   static String _decode(Uint8List bytes) {
     try {

@@ -73,6 +73,17 @@ class BurnHistory extends ChangeNotifier {
   static String _keyOf(BurnMode mode, String code) => '${BurnConfig.instance.seriesId}:'
       '${mode.name}:${BurnProtocol.normalizeCode(code)}';
 
+  /// 当前系列 + 当前模式下，最近一次烧成功的码（续烧定位用）。
+  ///
+  /// 表格烧录靠它「上次烧到第 10 行，这次直接从第 11 行开始」。
+  String? lastBurnedCode(BurnMode mode) {
+    final prefix = '${BurnConfig.instance.seriesId}:${mode.name}:';
+    for (final r in records) {
+      if (r.key.startsWith(prefix)) return r.code;
+    }
+    return null;
+  }
+
   static String nowText() {
     final t = DateTime.now();
     String two(int v) => v.toString().padLeft(2, '0');

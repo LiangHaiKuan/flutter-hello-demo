@@ -90,7 +90,11 @@ class BurnProtocol {
   }
 
   /// SN 转 ASCII 字节。SN 是数字/字母，一个字符一个字节。
-  static List<int> asciiBytes(String sn) => ascii.encode(sn.trim());
+  ///
+  /// 用宽松模式：表格里混进全角/中文/乱码字符时，替换成 `?` 而不是抛异常
+  /// （以前这里会直接崩，整页变成灰屏）。
+  static List<int> asciiBytes(String sn) =>
+      const AsciiCodec(allowInvalid: true).encode(sn.trim());
 
   /// 单个号码 / 表格 SN 的拼包：固定头 + SN 的 ASCII。
   ///

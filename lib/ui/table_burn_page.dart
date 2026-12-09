@@ -12,7 +12,7 @@ import 'burn_scan_page.dart';
 import 'widgets/burn_widgets.dart';
 
 /// ═══════════════════════════════════════════════════════════════════
-/// 四楼：表格烧录（SN / HEX 共用一套界面）。
+/// 四楼：表格烧录（SN / HEX / 原版共用一套界面）。
 ///
 /// 布局照旧 uni app 的表格页：
 ///   第 1 部分 定位（输入关键字 + 上一个/下一个）
@@ -20,7 +20,8 @@ import 'widgets/burn_widgets.dart';
 ///
 /// SN 模式：取 SM 码列，自己拼包（固定头 + ASCII）。
 /// HEX 模式：取 HEX 列，表格里已经组装好，原样发。
-/// 烧完自动跳到下一行；成功即断开回搜索页，下一台重新连。
+/// 烧完自动跳到下一行（下次进来接着上次烧到的下一行）；
+/// 成功即断开回搜索页，下一台重新连。
 /// ═══════════════════════════════════════════════════════════════════
 class TableBurnPage extends StatefulWidget {
   const TableBurnPage({
@@ -50,6 +51,8 @@ class _TableBurnPageState extends State<TableBurnPage> {
   int _matchPos = 0;
   int _anchor = 0;
   bool _burning = false;
+  bool _leaving = false;
+  bool _canPop = false;
 
   BurnConfig get cfg => BurnConfig.instance;
   BurnTable get table => BurnTable.instance;
@@ -57,13 +60,14 @@ class _TableBurnPageState extends State<TableBurnPage> {
   @override
   void initState() {
     super.initState();
-    // 接着上次烧到的地方往下：找第一个还没烧过的行
-    _anchor = _firstPendingRow();
+    // 接着上次烧到的地方往下：上次烧的那一行的下一行
+    _anchor = _resumeRow();
     WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToAnchor());
   }
 
   @override
   void dispose() {
+    // 兜底：不管页面怎么走的，都断开并释放通道
     widget.link.disconnect().catchError((_) {});
     widget.link.dispose();
     _keywordCtrl.dispose();
@@ -71,8 +75,19 @@ class _TableBurnPageState extends State<TableBurnPage> {
     super.dispose();
   }
 
-  /// 第一行「能烧且没烧过」的行号。
-  int _firstPendingRow() {
+  /// 一进页面该定位到哪一行。
+  ///
+  /// 1) 有烧录记录 → 上次烧成功那一行的**下一行**（照旧 App 的续烧习惯）；
+  /// 2) 没记录 → 第一条「能烧且没烧过」的行。
+  int _resumeRow() {
+    if (table.rowCount == 0) return 0;
+    final last = BurnHistory.instance.lastBurnedCode(widget.mode);
+    if (last != null) {
+      final idx = table.indexOfCode(last, widget.mode);
+      if (idx >= 0) {
+        return (idx + 1).clamp(0, table.rowCount - 1);
+      }
+    }
     for (var i = 0; i < table.rowCount; i++) {
       final view = table.rowView(i, widget.mode);
       if (view == null || !view.valid) continue;
@@ -95,6 +110,23 @@ class _TableBurnPageState extends State<TableBurnPage> {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  /// 离开本页：先断蓝牙，再返回（现场要求「返回就得断开」）。
+  ///
+  /// `canPop` 先置 true 再 pop（PopScope 拦住的情况下，直接 pop 是无效的），
+  /// 所以走一帧回调，等 PopScope 重建完再退。
+  Future<void> _leave() async {
+    if (_leaving) return;
+    _leaving = true;
+    try {
+      await widget.link.disconnect().timeout(const Duration(seconds: 3));
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() => _canPop = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) Navigator.of(context).pop();
+    });
   }
 
   // ── 定位 ──────────────────────────────────────────────────────
@@ -182,11 +214,32 @@ class _TableBurnPageState extends State<TableBurnPage> {
 
   Future<void> _burn(BurnRowView row) async {
     setState(() => _burning = true);
-    final payload = widget.mode.sendsRawPayload
-        ? BurnProtocol.buildRawPayload(row.payloadHex)
-        : BurnProtocol.buildSnPayload(cfg.headerHex, row.code);
-
-    final outcome = await BurnSession(widget.link).burn(payload);
+    final List<int> payload;
+    final BurnOutcome outcome;
+    try {
+      payload = widget.mode.sendsRawPayload
+          ? BurnProtocol.buildRawPayload(row.payloadHex)
+          : BurnProtocol.buildSnPayload(cfg.headerHex, row.code);
+      outcome = await BurnSession(widget.link).burn(payload);
+    } catch (e) {
+      // 拼包/发送异常也不许把整页搞崩（以前这里会导致灰屏）
+      if (!mounted) return;
+      setState(() => _burning = false);
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('烧录出错'),
+          content: SelectableText('$e\n\n第 ${row.index + 1} 行：${row.code}'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('关闭'),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
     if (!mounted) return;
     setState(() => _burning = false);
 
@@ -240,51 +293,71 @@ class _TableBurnPageState extends State<TableBurnPage> {
     final cs = theme.colorScheme;
     final accent = widget.profile.accent;
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(widget.mode.label),
-            Text(
-              '取 ${widget.mode.sendsRawPayload ? cfg.hexColLetter : cfg.snColLetter} 列'
-              ' · 共 ${table.rowCount} 行',
-              style: theme.textTheme.labelSmall?.copyWith(color: cs.outline),
-            ),
-          ],
-        ),
-        backgroundColor: theme.colorScheme.surface,
-        surfaceTintColor: Colors.transparent,
-        bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(1),
-          child: Divider(height: 1, color: cs.outlineVariant),
-        ),
-      ),
-      body: SafeArea(
-        child: ListenableBuilder(
-          listenable: Listenable.merge([widget.link, BurnHistory.instance]),
-          builder: (context, _) => Column(
+    return PopScope(
+      canPop: _canPop,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _leave();
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
             children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(14, 12, 14, 0),
-                child: Column(
-                  children: [
-                    DeviceBar(
-                      deviceName: widget.deviceName,
-                      connected: widget.link.isReady,
-                    ),
-                    _buildLocateCard(context, accent),
-                  ],
+              Text(widget.mode.label),
+              Text(
+                _columnSummary(),
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: _columnFillCount() == 0 ? cs.error : cs.outline,
                 ),
               ),
-              Expanded(child: _buildTable(context, accent)),
             ],
+          ),
+          backgroundColor: cs.surface,
+          surfaceTintColor: Colors.transparent,
+          bottom: PreferredSize(
+            preferredSize: const Size.fromHeight(1),
+            child: Divider(height: 1, color: cs.outlineVariant),
+          ),
+        ),
+        body: SafeArea(
+          child: ListenableBuilder(
+            listenable: Listenable.merge([widget.link, BurnHistory.instance]),
+            builder: (context, _) => Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 12, 14, 0),
+                  child: Column(
+                    children: [
+                      DeviceBar(
+                        deviceName: widget.deviceName,
+                        connected: widget.link.isReady,
+                      ),
+                      _buildLocateCard(context, accent),
+                    ],
+                  ),
+                ),
+                Expanded(child: _buildTable(context, accent)),
+              ],
+            ),
           ),
         ),
       ),
     );
   }
+
+  /// 本次取哪一列（0 基）。
+  int get _activeCol =>
+      widget.mode.sendsRawPayload || widget.mode == BurnMode.lookup
+          ? cfg.hexCol
+          : cfg.snCol;
+
+  String get _activeColLetter => BurnConfig.indexToLetter(_activeCol);
+
+  int _columnFillCount() => table.fillCountOf(_activeCol);
+
+  String _columnSummary() =>
+      '取 $_activeColLetter 列 · 共 ${table.rowCount} 行 · 该列有 $_columnFillCount() 行数据';
 
   Widget _buildLocateCard(BuildContext context, Color accent) {
     final theme = Theme.of(context);
@@ -355,20 +428,37 @@ class _TableBurnPageState extends State<TableBurnPage> {
     );
   }
 
+  /// 列诊断：表里到底有哪几列有数据（现场改列号时一眼看明白）。
+  String _columnDigest() {
+    final fills = table.columnFillCount();
+    final parts = <String>[];
+    for (var i = 0; i < fills.length; i++) {
+      if (fills[i] == 0) continue;
+      parts.add('${BurnConfig.indexToLetter(i)}=${fills[i]}');
+    }
+    if (parts.isEmpty) return '整张表都没有数据，回上一页重新导入';
+    return '各列有数据的行数：${parts.join('  ')}';
+  }
+
   Widget _buildTable(BuildContext context, Color accent) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
 
     if (table.rowCount == 0) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Text(
-            '表格是空的，回上一页点「导入表格」\n（现在用的是：${table.name}）',
-            textAlign: TextAlign.center,
-            style: theme.textTheme.bodySmall?.copyWith(color: cs.outline),
-          ),
-        ),
+      return _EmptyHint(
+        title: '表格是空的',
+        body: '现在用的是：${table.name}\n回上一页点「导入表格」，支持 .xlsx / .csv',
+      );
+    }
+
+    if (_columnFillCount() == 0) {
+      return _EmptyHint(
+        title: '$_activeColLetter 列没有数据',
+        body: '表格共 ${table.rowCount} 行，但 $_activeColLetter 列全是空的。\n\n'
+            '${_columnDigest()}\n\n'
+            '回上一页把「${widget.mode.sendsRawPayload ? cfg.spec.hexColLabel : cfg.spec.snColLabel}」'
+            '改成上面有数据的那一列。',
+        onBack: _leave,
       );
     }
 
@@ -391,6 +481,52 @@ class _TableBurnPageState extends State<TableBurnPage> {
           onBurn: () => _askBurn(row),
         );
       },
+    );
+  }
+}
+
+class _EmptyHint extends StatelessWidget {
+  const _EmptyHint({
+    required this.title,
+    required this.body,
+    this.onBack,
+  });
+
+  final String title;
+  final String body;
+  final VoidCallback? onBack;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        children: [
+          Icon(Icons.table_chart_outlined, size: 44, color: cs.outline),
+          const SizedBox(height: 12),
+          Text(
+            title,
+            style: theme.textTheme.titleMedium
+                ?.copyWith(fontWeight: FontWeight.w700, color: cs.error),
+          ),
+          const SizedBox(height: 10),
+          Text(
+            body,
+            textAlign: TextAlign.center,
+            style: theme.textTheme.bodySmall?.copyWith(color: cs.outline),
+          ),
+          if (onBack != null) ...[
+            const SizedBox(height: 16),
+            OutlinedButton(
+              onPressed: onBack,
+              child: const Text('返回上一页改列号'),
+            ),
+          ],
+        ],
+      ),
     );
   }
 }
@@ -423,7 +559,9 @@ class _TableRow extends StatelessWidget {
       decoration: BoxDecoration(
         color: focused
             ? accent.withValues(alpha: 0.07)
-            : (burned ? cs.surfaceContainerHighest.withValues(alpha: 0.35) : null),
+            : (burned
+                ? cs.surfaceContainerHighest.withValues(alpha: 0.35)
+                : null),
         borderRadius: BorderRadius.circular(10),
         border: Border.all(
           color: focused ? accent.withValues(alpha: 0.5) : cs.outlineVariant,
@@ -444,7 +582,9 @@ class _TableRow extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  row.valid ? row.code : (row.reason.isEmpty ? '（空）' : row.reason),
+                  row.valid
+                      ? row.code
+                      : (row.reason.isEmpty ? '（空）' : row.reason),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(

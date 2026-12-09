@@ -46,6 +46,8 @@ class _SingleBurnPageState extends State<SingleBurnPage> {
   final _focus = FocusNode();
   final List<({String code, String time})> _logs = [];
   bool _burning = false;
+  bool _leaving = false;
+  bool _canPop = false;
 
   BurnConfig get cfg => BurnConfig.instance;
   BurnTable get table => BurnTable.instance;
@@ -109,6 +111,20 @@ class _SingleBurnPageState extends State<SingleBurnPage> {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  /// 离开本页：先断蓝牙，再返回（现场要求「返回就得断开」）。
+  Future<void> _leave() async {
+    if (_leaving) return;
+    _leaving = true;
+    try {
+      await widget.link.disconnect().timeout(const Duration(seconds: 3));
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() => _canPop = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) Navigator.of(context).pop();
+    });
   }
 
   Future<void> _scanWithCamera() async {
@@ -263,30 +279,36 @@ class _SingleBurnPageState extends State<SingleBurnPage> {
     final cs = theme.colorScheme;
     final accent = widget.profile.accent;
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(widget.mode.label),
-        backgroundColor: cs.surface,
-        surfaceTintColor: Colors.transparent,
-        bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(1),
-          child: Divider(height: 1, color: cs.outlineVariant),
+    return PopScope(
+      canPop: _canPop,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _leave();
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(widget.mode.label),
+          backgroundColor: cs.surface,
+          surfaceTintColor: Colors.transparent,
+          bottom: PreferredSize(
+            preferredSize: const Size.fromHeight(1),
+            child: Divider(height: 1, color: cs.outlineVariant),
+          ),
         ),
-      ),
-      body: SafeArea(
-        child: ListenableBuilder(
-          listenable: widget.link,
-          builder: (context, _) => ListView(
-            padding: const EdgeInsets.fromLTRB(14, 14, 14, 24),
-            children: [
-              DeviceBar(
-                deviceName: widget.deviceName,
-                connected: widget.link.isReady,
-              ),
-              _buildInputCard(context, accent),
-              _buildBurnCard(context, accent),
-              _buildLogCard(context, accent),
-            ],
+        body: SafeArea(
+          child: ListenableBuilder(
+            listenable: widget.link,
+            builder: (context, _) => ListView(
+              padding: const EdgeInsets.fromLTRB(14, 14, 14, 24),
+              children: [
+                DeviceBar(
+                  deviceName: widget.deviceName,
+                  connected: widget.link.isReady,
+                ),
+                _buildInputCard(context, accent),
+                _buildBurnCard(context, accent),
+                _buildLogCard(context, accent),
+              ],
+            ),
           ),
         ),
       ),
