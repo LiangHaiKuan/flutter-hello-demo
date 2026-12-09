@@ -41,8 +41,9 @@ class _BurnHistoryPageState extends State<BurnHistoryPage> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('清空全部记录'),
-        content: const Text('所有码都会恢复成「可烧」，确定清空？'),
+        title: const Text('清空本系列的记录'),
+        content: const Text('只清当前这个系列的记录，另一个系列不受影响。\n'
+            '清完这些码都会恢复成「可烧」，确定清空？'),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
@@ -74,8 +75,9 @@ class _BurnHistoryPageState extends State<BurnHistoryPage> {
         surfaceTintColor: Colors.transparent,
         actions: [
           IconButton(
-            tooltip: '清空全部',
-            onPressed: history.records.isEmpty ? null : _clearAll,
+            tooltip: '清空本系列记录',
+            onPressed:
+                history.seriesRecords.isEmpty ? null : _clearAll,
             icon: const Icon(Icons.delete_sweep_outlined),
           ),
         ],
@@ -88,7 +90,9 @@ class _BurnHistoryPageState extends State<BurnHistoryPage> {
         child: ListenableBuilder(
           listenable: history,
           builder: (context, _) {
-            if (history.records.isEmpty) {
+            // 只显示当前系列的记录（两个系列各记各的，不交集）
+            final list = history.seriesRecords;
+            if (list.isEmpty) {
               return Center(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -110,7 +114,7 @@ class _BurnHistoryPageState extends State<BurnHistoryPage> {
                   child: Row(
                     children: [
                       Text(
-                        '共 ${history.records.length} 条',
+                        '共 ${list.length} 条',
                         style: theme.textTheme.bodySmall
                             ?.copyWith(color: cs.outline),
                       ),
@@ -126,13 +130,13 @@ class _BurnHistoryPageState extends State<BurnHistoryPage> {
                 Expanded(
                   child: ListView.separated(
                     padding: const EdgeInsets.fromLTRB(14, 0, 14, 20),
-                    itemCount: history.records.length,
+                    itemCount: list.length,
                     separatorBuilder: (_, __) => Divider(
                       height: 1,
                       color: cs.outlineVariant.withValues(alpha: 0.6),
                     ),
                     itemBuilder: (context, index) {
-                      final r = history.records[index];
+                      final r = list[index];
                       return ListTile(
                         dense: true,
                         contentPadding:

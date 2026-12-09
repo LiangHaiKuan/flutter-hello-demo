@@ -108,7 +108,7 @@ class _BurnMethodPageState extends State<BurnMethodPage> {
       final ok = await table.importFile();
       if (!mounted) return;
       if (ok) {
-        _toast('导入成功：${table.rowCount} 行\n${_columnDigest()}');
+        _toast('导入成功：${table.rowCount} 行');
         setState(() {});
       }
     } catch (e) {
@@ -364,20 +364,6 @@ class _BurnMethodPageState extends State<BurnMethodPage> {
           overflow: TextOverflow.ellipsis,
           style: theme.textTheme.bodySmall?.copyWith(color: cs.outline),
         ),
-        const SizedBox(height: 8),
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.all(10),
-          decoration: BoxDecoration(
-            color: cs.surfaceContainerHighest.withValues(alpha: 0.45),
-            borderRadius: BorderRadius.circular(10),
-          ),
-          child: Text(
-            '列体检 · ${_columnDigest()}',
-            style: theme.textTheme.labelSmall
-                ?.copyWith(color: cs.outline, height: 1.55),
-          ),
-        ),
         const SizedBox(height: 12),
         Row(
           children: [
@@ -404,20 +390,6 @@ class _BurnMethodPageState extends State<BurnMethodPage> {
     );
   }
 
-  /// 表格各列实际有数据的行数，给现场核对「我导进去的到底是哪一列」。
-  String _columnDigest() {
-    final total = table.rowCount;
-    if (total == 0) return '表格没有数据行，重新导入一次';
-    final fills = table.columnFillCount();
-    final parts = <String>[];
-    for (var i = 0; i < fills.length; i++) {
-      if (fills[i] == 0) continue;
-      parts.add('${BurnConfig.indexToLetter(i)} $fills[i]');
-    }
-    if (parts.isEmpty) return '整张表都是空的';
-    return '共 $total 行；A~L 列有数据的行数：${parts.join(' · ')}';
-  }
-
   static String _fileNameOf(String path) {
     final i = path.lastIndexOf(Platform.pathSeparator);
     return i < 0 ? path : path.substring(i + 1);
@@ -426,7 +398,8 @@ class _BurnMethodPageState extends State<BurnMethodPage> {
   // ── ④ 烧录数据 ────────────────────────────────────────────────
   Widget _buildHistoryCard(BuildContext context) {
     final theme = Theme.of(context);
-    final count = BurnHistory.instance.records.length;
+    // 只数本系列的记录（自营 / T11 各记各的）
+    final count = BurnHistory.instance.seriesRecords.length;
 
     return Row(
       children: [

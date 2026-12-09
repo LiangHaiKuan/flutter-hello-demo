@@ -65,19 +65,27 @@ class BurnHistory extends ChangeNotifier {
 
   bool isBurned(String key) => _burnedKeys.contains(key);
 
-  /// 某个模式下的某个码是否已经烧过。
-  bool isCodeBurned(BurnMode mode, String code) =>
-      isBurned(_keyOf(mode, code));
+  /// 这个码在当前系列里是否已经烧过。
+  ///
+  /// **同一系列内 SN / HEX 共享**：SN 烧过第 10 行，切到 HEX 也认这行已烧。
+  bool isCodeBurned(String code) => isBurned(keyOf(code));
 
-  /// 判重键带系列：两个系列烧同样的码互不影响。
-  static String _keyOf(BurnMode mode, String code) => '${BurnConfig.instance.seriesId}:'
-      '${mode.name}:${BurnProtocol.normalizeCode(code)}';
+  /// 判重键：`系列:归一化后的码`（不带模式 —— SN/HEX 共用进度；
+  /// 带系列 —— 两个系列烧同样的码互不影响）。
+  static String keyOf(String code) =>
+      '${BurnConfig.instance.seriesId}:${BurnProtocol.normalizeCode(code)}';
 
-  /// 当前系列 + 当前模式下，最近一次烧成功的码（续烧定位用）。
+  /// 当前系列的记录（列表页只显示自己的，两个系列不串）。
+  List<BurnRecord> get seriesRecords {
+    final prefix = '${BurnConfig.instance.seriesId}:';
+    return records.where((r) => r.key.startsWith(prefix)).toList();
+  }
+
+  /// 当前系列最近一次烧成功的码（续烧定位用）。
   ///
   /// 表格烧录靠它「上次烧到第 10 行，这次直接从第 11 行开始」。
-  String? lastBurnedCode(BurnMode mode) {
-    final prefix = '${BurnConfig.instance.seriesId}:${mode.name}:';
+  String? lastBurnedCode() {
+    final prefix = '${BurnConfig.instance.seriesId}:';
     for (final r in records) {
       if (r.key.startsWith(prefix)) return r.code;
     }
@@ -103,8 +111,11 @@ class BurnHistory extends ChangeNotifier {
         if (item is Map<String, dynamic>) {
           final rec = BurnRecord.fromJson(item);
           if (rec.key.isEmpty) continue;
-          records.add(rec);
-          _burnedKeys.add(rec.key);
+          // 老版本键是 `系列:模式:码`（三段），迁移成 `系列:码`，
+          // 免得升级后以前烧过的行又变回「可烧」
+          final migrated = _migrateKey(rec);
+          records.add(migrated);
+          _burnedKeys.add(migrated.key);
         }
       }
       notifyListeners();
@@ -115,7 +126,7 @@ class BurnHistory extends ChangeNotifier {
 
   /// 记一笔成功烧录（失败的不记，避免现场误以为烧过了）。
   Future<void> markBurned(BurnMode mode, String code) async {
-    final key = _keyOf(mode, code);
+    final key = keyOf(code);
     if (_burnedKeys.contains(key)) return;
     _burnedKeys.add(key);
     records.insert(
@@ -141,11 +152,30 @@ class BurnHistory extends ChangeNotifier {
     await _save();
   }
 
+  /// 清空**当前系列**的记录（另一个系列的记录不动）。
   Future<void> clear() async {
-    records.clear();
-    _burnedKeys.clear();
+    final prefix = '${BurnConfig.instance.seriesId}:';
+    records.removeWhere((r) {
+      if (!r.key.startsWith(prefix)) return false;
+      _burnedKeys.remove(r.key);
+      return true;
+    });
     notifyListeners();
     await _save();
+  }
+
+  /// 老格式键（`系列:模式:码`）→ 新格式（`系列:码`）。
+  static BurnRecord _migrateKey(BurnRecord r) {
+    final parts = r.key.split(':');
+    if (parts.length < 3) return r;
+    final fixed = '${parts.first}:${parts.sublist(2).join(':')}';
+    if (fixed == r.key) return r;
+    return BurnRecord(
+      key: fixed,
+      code: r.code,
+      mode: r.mode,
+      time: r.time,
+    );
   }
 
   Future<File> _file() async {

@@ -290,6 +290,18 @@ class BurnTable extends ChangeNotifier {
     return -1;
   }
 
+  /// 在多种烧录方式下找这个码（SN / HEX 共享进度用）。
+  ///
+  /// SN 模式看码列、HEX 模式看整包列，显示列可能不同，
+  /// 所以换入口之后光按当前模式查可能找不到，这里挨个模式试一遍。
+  int indexOfCodeAny(String code, List<BurnMode> modes) {
+    for (final m in modes) {
+      final idx = indexOfCode(code, m);
+      if (idx >= 0) return idx;
+    }
+    return -1;
+  }
+
   // ── 解析入口 ──────────────────────────────────────────────────
 
   /// 按文件内容（不是扩展名）判断格式，返回数据行。

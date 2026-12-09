@@ -26,7 +26,9 @@ class ScanInputStore extends ChangeNotifier {
   bool get preventDuplicate => _preventDuplicate;
 
   /// 0 = 不限；1 = 扫到即自动返回；>1 = 扫够或点确定后返回多行。
-  int _scanCount = 10;
+  ///
+  /// 默认 1（SN 烧录是一台一台来，扫一个就走）。
+  int _scanCount = 1;
   int get scanCount => _scanCount;
 
   String _prefixFilter = '';
@@ -129,6 +131,10 @@ class ScanInputStore extends ChangeNotifier {
           _scanCount = data['scanCount'] is num
               ? (data['scanCount'] as num).toInt()
               : _scanCount;
+          // 旧版本默认是 10，升级后不带走这个默认值（现场一直以为是 bug）
+          if (data['countDefaultV2'] != true && _scanCount == 10) {
+            _scanCount = 1;
+          }
           _prefixFilter = data['prefixFilter'] is String
               ? data['prefixFilter']
               : _prefixFilter;
@@ -185,6 +191,7 @@ class ScanInputStore extends ChangeNotifier {
           'autoScan': _autoScan,
           'preventDuplicate': _preventDuplicate,
           'scanCount': _scanCount,
+          'countDefaultV2': true,
           'prefixFilter': _prefixFilter,
           'addPrefixEnabled': _addPrefixEnabled,
           'addPrefixText': _addPrefixText,

@@ -44,6 +44,12 @@ class TableBurnPage extends StatefulWidget {
 class _TableBurnPageState extends State<TableBurnPage> {
   static const double _rowHeight = 62;
 
+  /// 锚点（待烧那行）上面留几行已烧的。
+  ///
+  /// 一屏 8 行，留 3 行在上头 → 已烧的看得到，待烧那行正好落在第 4 行，
+  /// 现场一眼就知道「上一台烧的是哪条、这条接着烧」。
+  static const int _rowsAbove = 3;
+
   final _keywordCtrl = TextEditingController();
   final _scroll = ScrollController();
 
@@ -79,11 +85,14 @@ class _TableBurnPageState extends State<TableBurnPage> {
   ///
   /// 1) 有烧录记录 → 上次烧成功那一行的**下一行**（照旧 App 的续烧习惯）；
   /// 2) 没记录 → 第一条「能烧且没烧过」的行。
+  ///
+  /// 记录不分烧录方式（SN / HEX 共用进度）：SN 烧了第 10 行，
+  /// 切到 HEX 进来一样落在第 11 行。
   int _resumeRow() {
     if (table.rowCount == 0) return 0;
-    final last = BurnHistory.instance.lastBurnedCode(widget.mode);
+    final last = BurnHistory.instance.lastBurnedCode();
     if (last != null) {
-      final idx = table.indexOfCode(last, widget.mode);
+      final idx = table.indexOfCodeAny(last, widget.profile.spec.entries);
       if (idx >= 0) {
         return (idx + 1).clamp(0, table.rowCount - 1);
       }
@@ -91,14 +100,16 @@ class _TableBurnPageState extends State<TableBurnPage> {
     for (var i = 0; i < table.rowCount; i++) {
       final view = table.rowView(i, widget.mode);
       if (view == null || !view.valid) continue;
-      if (!BurnHistory.instance.isCodeBurned(widget.mode, view.code)) return i;
+      if (!BurnHistory.instance.isCodeBurned(view.code)) return i;
     }
     return 0;
   }
 
   void _scrollToAnchor() {
     if (!_scroll.hasClients) return;
-    final target = (_anchor * _rowHeight).clamp(
+    var from = _anchor - _rowsAbove;
+    if (from < 0) from = 0;
+    final target = (from * _rowHeight).clamp(
       0.0,
       _scroll.position.maxScrollExtent,
     );
@@ -428,16 +439,16 @@ class _TableBurnPageState extends State<TableBurnPage> {
     );
   }
 
-  /// 列诊断：表里到底有哪几列有数据（现场改列号时一眼看明白）。
+  /// 列诊断：只列「哪几列有数据」，一句话说完（现场改列号时够用）。
   String _columnDigest() {
     final fills = table.columnFillCount();
     final parts = <String>[];
     for (var i = 0; i < fills.length; i++) {
       if (fills[i] == 0) continue;
-      parts.add('${BurnConfig.indexToLetter(i)}=${fills[i]}');
+      parts.add(BurnConfig.indexToLetter(i));
     }
     if (parts.isEmpty) return '整张表都没有数据，回上一页重新导入';
-    return '各列有数据的行数：${parts.join('  ')}';
+    return '有数据的列：${parts.join('、')}';
   }
 
   Widget _buildTable(BuildContext context, Color accent) {
@@ -470,8 +481,7 @@ class _TableBurnPageState extends State<TableBurnPage> {
       itemBuilder: (context, index) {
         final row = table.rowView(index, widget.mode);
         if (row == null) return const SizedBox.shrink();
-        final burned =
-            BurnHistory.instance.isCodeBurned(widget.mode, row.code);
+        final burned = BurnHistory.instance.isCodeBurned(row.code);
         return _TableRow(
           row: row,
           burned: burned,

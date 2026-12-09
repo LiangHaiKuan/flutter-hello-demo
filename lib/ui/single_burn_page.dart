@@ -175,7 +175,7 @@ class _SingleBurnPageState extends State<SingleBurnPage> {
     }
 
     // 同一个码烧过就提醒一次，避免现场重复写
-    if (BurnHistory.instance.isCodeBurned(widget.mode, code)) {
+    if (BurnHistory.instance.isCodeBurned(code)) {
       final go = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(

@@ -43,6 +43,9 @@ class _BurnScanPageState extends State<BurnScanPage> {
   bool _connecting = false;
   bool _handedOver = false;
 
+  /// 正在「试连」的设备 MAC（试连 = 连上马上断开，只为分辨是哪台）。
+  String? _testingMac;
+
   BurnConfig get cfg => BurnConfig.instance;
 
   @override
@@ -122,8 +125,62 @@ class _BurnScanPageState extends State<BurnScanPage> {
     });
   }
 
-  Future<void> _connect(ScanCandidate candidate) async {
-    final link = _link;
+  void _toast(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: Text(message),
+        duration: const Duration(seconds: 2),
+      ));
+  }
+
+  /// 试连：连上 → 停一拍 → 立刻断开。
+  ///
+  /// 现场设备一多，光看名字分不清是哪台；点这个小按钮，被点的那台
+  /// 会亮灯/响一声（设备侧反应），就知道该连哪台了。
+  /// 只连不写数据，不动 MQTT/烧录状态。
+  Future<void> _testConnect(ScanCandidate candidate) async {
+    if (_testingMac != null || _connecting) return;
+    setState(() => _testingMac = candidate.mac);
+
+    final link = BleLink(
+      widget.profile,
+      protocol: SeriesProtocol(
+        serviceUuid: cfg.serviceUuid,
+        writeCharUuid: cfg.writeUuid,
+        notifyCharUuid: cfg.notifyUuid,
+      ),
+      strictChannels: true,
+    );
+
+    var msg = '';
+    try {
+      final ok = await link
+          .connect(candidate.device)
+          .timeout(const Duration(seconds: 10));
+      if (ok) {
+        // 连接成功就说明是这台；停 700ms 让设备侧反应能被看到
+        await Future<void>.delayed(const Duration(milliseconds: 700));
+        msg = '这台就是 ${candidate.displayName}（已断开）';
+      } else {
+        msg = '连不上 ${candidate.displayName}：${link.error ?? '未知原因'}';
+      }
+    } catch (e) {
+      msg = '试连失败：$e';
+    } finally {
+      try {
+        await link.disconnect().timeout(const Duration(seconds: 3));
+      } catch (_) {}
+      link.dispose();
+    }
+
+    if (!mounted) return;
+    setState(() => _testingMac = null);
+    _toast(msg);
+  }
+
+  Future<void> _connect(ScanCandidate candidate) async {    final link = _link;
     if (link == null || _connecting) return;
     setState(() => _connecting = true);
     await _scan.stop();
@@ -387,7 +444,11 @@ class _BurnScanPageState extends State<BurnScanPage> {
               _DeviceTile(
                 candidate: c,
                 accent: accent,
+                testing: _testingMac == c.mac,
                 onConnect: _connecting ? null : () => _connect(c),
+                onTest: (_connecting || _testingMac != null)
+                    ? null
+                    : () => _testConnect(c),
               ),
         ],
       ),
@@ -399,12 +460,20 @@ class _DeviceTile extends StatelessWidget {
   const _DeviceTile({
     required this.candidate,
     required this.accent,
+    required this.testing,
     required this.onConnect,
+    required this.onTest,
   });
 
   final ScanCandidate candidate;
   final Color accent;
+
+  /// 正在给这台做「试连」。
+  final bool testing;
   final VoidCallback? onConnect;
+
+  /// 试连（连上马上断开）。
+  final VoidCallback? onTest;
 
   @override
   Widget build(BuildContext context) {
@@ -449,14 +518,45 @@ class _DeviceTile extends StatelessWidget {
               ],
             ),
           ),
+          const SizedBox(width: 6),
           FilledButton(
             onPressed: onConnect,
             style: FilledButton.styleFrom(
               backgroundColor: accent,
-              minimumSize: const Size(64, 34),
-              padding: const EdgeInsets.symmetric(horizontal: 14),
+              minimumSize: const Size(60, 34),
+              padding: const EdgeInsets.symmetric(horizontal: 12),
             ),
             child: const Text('连接'),
+          ),
+          const SizedBox(width: 6),
+          // 试连：连上马上断开，用来分辨「这台是不是我要连的」
+          SizedBox(
+            width: 32,
+            height: 34,
+            child: testing
+                ? const Center(
+                    child: SizedBox(
+                      width: 15,
+                      height: 15,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                  )
+                : Tooltip(
+                    message: '试连（连上马上断开）',
+                    child: InkWell(
+                      onTap: onTest,
+                      borderRadius: BorderRadius.circular(8),
+                      child: Container(
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: accent.withValues(alpha: 0.45),
+                          ),
+                        ),
+                        child: Icon(Icons.bolt, size: 16, color: accent),
+                      ),
+                    ),
+                  ),
           ),
         ],
       ),

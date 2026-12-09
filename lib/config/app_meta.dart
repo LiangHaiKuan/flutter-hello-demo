@@ -8,14 +8,27 @@
 /// ═══════════════════════════════════════════════════════════════════
 library;
 
-const String kAppVersionName = '1.2.0';
-const int kAppVersionCode = 3;
+const String kAppVersionName = '1.3.0';
+const int kAppVersionCode = 4;
 
 /// App 名称（界面标题用）。
 const String kAppName = 'SN烧录';
 
 /// 各版本更新内容（新版在最前面）。
 const List<AppRelease> kAppReleases = <AppRelease>[
+  AppRelease(
+    version: '1.3.0',
+    code: 4,
+    date: '2026-12-09',
+    items: <String>[
+      '烧录记录按系列分开：自营和 T11 各记各的，互不串（清空也只清本系列）',
+      '同一系列内 SN / HEX 共享进度：SN 烧了第 10 行，切到 HEX 也落在第 11 行',
+      '表格列表定位更顺手：待烧那行排在第 4 行，上面 3 行是刚烧过的',
+      '去掉 2 楼「列体检」那一大段，只保留列配置里的一行计数',
+      '蓝牙搜索每个设备加「试连」小按钮：连上马上断开，用来认是哪台设备',
+      '扫码个数默认改成 1（扫一个就走）',
+    ],
+  ),
   AppRelease(
     version: '1.2.0',
     code: 3,
