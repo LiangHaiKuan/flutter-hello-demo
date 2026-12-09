@@ -123,6 +123,12 @@ class _TableBurnPageState extends State<TableBurnPage> {
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
+  /// 长 hex 只显示头尾，弹窗里不至于刷满屏。
+  static String _shortHex(String hex) {
+    if (hex.length <= 60) return hex;
+    return '${hex.substring(0, 40)}…${hex.substring(hex.length - 12)}';
+  }
+
   /// 离开本页：先断蓝牙，再返回（现场要求「返回就得断开」）。
   ///
   /// `canPop` 先置 true 再 pop（PopScope 拦住的情况下，直接 pop 是无效的），
@@ -180,6 +186,8 @@ class _TableBurnPageState extends State<TableBurnPage> {
       return;
     }
     final preview = BurnProtocol.prettyHex(row.payloadHex);
+    final bytes = preview.isEmpty ? 0 : preview.split(' ').length;
+    final tooShort = bytes > 0 && bytes < 5;
     final go = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -196,7 +204,7 @@ class _TableBurnPageState extends State<TableBurnPage> {
                   fontFamily: 'monospace', fontWeight: FontWeight.w700),
             ),
             const SizedBox(height: 10),
-            Text('将发送：',
+            Text('将发送（$bytes 字节）：',
                 style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
                       color: Theme.of(ctx).colorScheme.outline,
                     )),
@@ -205,6 +213,18 @@ class _TableBurnPageState extends State<TableBurnPage> {
               preview.length > 200 ? '${preview.substring(0, 200)}…' : preview,
               style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
             ),
+            if (tooShort) ...[
+              const SizedBox(height: 10),
+              Text(
+                '这一行只有 $bytes 个字节，不像一包完整数据 ——\n'
+                '大概率是「整包在第几列」配错了（现在取 ${cfg.hexColLetter} 列）。',
+                style: TextStyle(
+                  fontSize: 11,
+                  color: Theme.of(ctx).colorScheme.error,
+                  height: 1.45,
+                ),
+              ),
+            ],
           ],
         ),
         actions: [
@@ -258,8 +278,9 @@ class _TableBurnPageState extends State<TableBurnPage> {
       await BurnHistory.instance.markBurned(widget.mode, row.code);
       if (!mounted) return;
 
-      final msg = '第 ${row.index + 1} 行 ${row.code} 已写入\n'
-          '设备回包：${outcome.receivedHex}';
+      final msg = '第 ${row.index + 1} 行 ${row.code}\n'
+          '发送：${_shortHex(outcome.sentHex)}\n'
+          '回包：${outcome.receivedHex.isEmpty ? '无' : _shortHex(outcome.receivedHex)}';
       final link = widget.link;
       await link.disconnect();
       if (!mounted) return;
@@ -277,8 +298,8 @@ class _TableBurnPageState extends State<TableBurnPage> {
 
     final body = StringBuffer();
     body.writeln('第 ${row.index + 1} 行：${row.code}');
-    body.writeln('发送：${outcome.sentHex}');
-    body.writeln('收到：${outcome.receivedHex.isEmpty ? '无' : outcome.receivedHex}');
+    body.writeln('发送：${_shortHex(outcome.sentHex)}');
+    body.writeln('收到：${outcome.receivedHex.isEmpty ? '无' : _shortHex(outcome.receivedHex)}');
     if (outcome.detail.isNotEmpty) {
       body.writeln();
       body.writeln(outcome.detail);
@@ -379,6 +400,22 @@ class _TableBurnPageState extends State<TableBurnPage> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           BurnCardTitle(index: 1, title: '定位', accent: accent),
+          if (cfg.tablePath.isEmpty) ...[
+            const SizedBox(height: 8),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: cs.errorContainer.withValues(alpha: 0.45),
+                borderRadius: BorderRadius.circular(9),
+              ),
+              child: Text(
+                '现在用的是内置示例表格（那 6 行是假的）—— 回上一页「导入表格」再烧',
+                style: theme.textTheme.labelSmall
+                    ?.copyWith(color: cs.onErrorContainer, height: 1.4),
+              ),
+            ),
+          ],
           const SizedBox(height: 10),
           Row(
             children: [

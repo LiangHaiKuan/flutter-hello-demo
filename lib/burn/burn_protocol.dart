@@ -211,14 +211,37 @@ class ReplyMatcher {
     }
 
     // exactShort：只累积短包，整段严格相等才算
-    if (chunk.length <= 6) {
-      _acc.addAll(chunk);
-      final h = BurnProtocol.bytesToHex(_acc);
-      final ok = BurnProtocol.cleanHex(okReply);
-      final fail = BurnProtocol.cleanHex(failReply);
-      if (ok.isNotEmpty && h == ok) return BurnVerdict.ok;
-      if (fail.isNotEmpty && h == fail) return BurnVerdict.fail;
+    if (chunk.length > 6) return null;
+
+    final ok = BurnProtocol.cleanHex(okReply);
+    final fail = BurnProtocol.cleanHex(failReply);
+    final target = ok.length >= fail.length ? ok : fail;
+    if (target.isEmpty) return null;
+
+    // ACK 只可能是 0x11 / 0x00 两种字节；混进别的字节说明这是设备回显/数据，
+    // 直接清零重来（否则环境里的零星 0x11 会慢慢凑成「111111」→ 假成功）
+    for (final b in chunk) {
+      if (b != 0x11 && b != 0x00) {
+        _acc.clear();
+        return null;
+      }
     }
+
+    var candidate = [..._acc, ...chunk];
+    var h = BurnProtocol.bytesToHex(candidate);
+    if (h == ok) return BurnVerdict.ok;
+    if (h == fail) return BurnVerdict.fail;
+
+    // 超过预期长度还没命中：不是 ACK。用这一包重新开始（防止无限累积后误判）
+    if (h.length >= target.length) {
+      candidate = [...chunk];
+      h = BurnProtocol.bytesToHex(candidate);
+      if (h == ok) return BurnVerdict.ok;
+      if (h == fail) return BurnVerdict.fail;
+    }
+    _acc
+      ..clear()
+      ..addAll(candidate);
     return null;
   }
 }

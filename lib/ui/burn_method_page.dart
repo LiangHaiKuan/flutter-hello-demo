@@ -37,6 +37,10 @@ class _BurnMethodPageState extends State<BurnMethodPage> {
   final _hexColCtrl = TextEditingController();
   bool _loading = true;
 
+  /// ⑤ 服务与指令默认锁死：现场手滑改个 UUID / 指令头，整条线都烧不成功。
+  /// 想改先点右上角的锁。
+  bool _unlocked = false;
+
   BurnConfig get cfg => BurnConfig.instance;
   BurnTable get table => BurnTable.instance;
   SeriesSpec get spec => widget.profile.spec;
@@ -274,8 +278,21 @@ class _BurnMethodPageState extends State<BurnMethodPage> {
                     _Panel(
                       index: 5,
                       title: '服务与指令',
-                      subtitle: '默认值已按本系列协议配好，一般不用动',
+                      subtitle: _unlocked
+                          ? '已解锁：可改 UUID / 指令参数，改错了点「恢复默认」'
+                          : '默认已锁：现场不用动，需要改先点右上角的锁',
                       accent: accent,
+                      trailing: IconButton(
+                        tooltip: _unlocked ? '锁定（禁止修改）' : '解锁后才能修改',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () =>
+                            setState(() => _unlocked = !_unlocked),
+                        icon: Icon(
+                          _unlocked ? Icons.lock_open : Icons.lock_outline,
+                          size: 20,
+                          color: _unlocked ? accent : cs.outline,
+                        ),
+                      ),
                       child: _buildUuidAndCommands(context),
                     ),
                     const SizedBox(height: 4),
@@ -300,30 +317,22 @@ class _BurnMethodPageState extends State<BurnMethodPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: _ColField(
-                label: spec.snColLabel,
-                hint: cfg.snColLetter,
-                controller: _snColCtrl,
-                accent: accent,
-                onDone: () => _applyColumn(isSn: true),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: _ColField(
-                label: spec.hexColLabel,
-                hint: cfg.hexColLetter,
-                controller: _hexColCtrl,
-                accent: accent,
-                onDone: () => _applyColumn(isSn: false),
-              ),
-            ),
-          ],
+        _ColField(
+          label: spec.snColLabel,
+          hint: cfg.snColLetter,
+          controller: _snColCtrl,
+          accent: accent,
+          onDone: () => _applyColumn(isSn: true),
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 7),
+        _ColField(
+          label: spec.hexColLabel,
+          hint: cfg.hexColLetter,
+          controller: _hexColCtrl,
+          accent: accent,
+          onDone: () => _applyColumn(isSn: false),
+        ),
+        const SizedBox(height: 10),
         _ColStat(
           label: '${spec.snColLabel.replaceAll('在第几列', '')}取 ${cfg.snColLetter} 列',
           count: table.fillCountOf(cfg.snCol),
@@ -438,6 +447,7 @@ class _BurnMethodPageState extends State<BurnMethodPage> {
         _UuidLine(
           label: '服务',
           value: cfg.serviceUuid,
+          enabled: _unlocked,
           onEdit: () => _editUuid(
             title: '修改服务 UUID',
             current: cfg.serviceUuid,
@@ -447,6 +457,7 @@ class _BurnMethodPageState extends State<BurnMethodPage> {
         _UuidLine(
           label: 'RX 发送',
           value: cfg.writeUuid,
+          enabled: _unlocked,
           onEdit: () => _editUuid(
             title: '修改 RX 特征 UUID',
             current: cfg.writeUuid,
@@ -456,6 +467,7 @@ class _BurnMethodPageState extends State<BurnMethodPage> {
         _UuidLine(
           label: 'TX 通知',
           value: cfg.notifyUuid,
+          enabled: _unlocked,
           onEdit: () => _editUuid(
             title: '修改 TX 特征 UUID',
             current: cfg.notifyUuid,
@@ -465,11 +477,13 @@ class _BurnMethodPageState extends State<BurnMethodPage> {
         Align(
           alignment: Alignment.centerRight,
           child: TextButton.icon(
-            onPressed: () async {
-              await cfg.resetUuids();
-              if (mounted) setState(() {});
-              _toast('已恢复默认服务/特征（Nordic UART）');
-            },
+            onPressed: _unlocked
+                ? () async {
+                    await cfg.resetUuids();
+                    if (mounted) setState(() {});
+                    _toast('已恢复默认服务/特征（Nordic UART）');
+                  }
+                : null,
             icon: const Icon(Icons.restore, size: 17),
             label: const Text('恢复默认通道'),
           ),
@@ -483,12 +497,17 @@ class _BurnMethodPageState extends State<BurnMethodPage> {
             childrenPadding: const EdgeInsets.only(top: 2),
             shape: const Border(),
             collapsedShape: const Border(),
-            leading: Icon(Icons.tune, size: 19, color: accent),
+            leading: Icon(
+              _unlocked ? Icons.tune : Icons.lock_outline,
+              size: 19,
+              color: _unlocked ? accent : cs.outline,
+            ),
             title: Text('指令参数（高级）', style: theme.textTheme.bodyMedium),
             subtitle: Text(
-              isSignature
-                  ? '回包签名判定 · 超时 ${cfg.timeoutMs ~/ 1000}s'
-                  : '短包整段相等判定 · 超时 ${cfg.timeoutMs ~/ 1000}s',
+              (_unlocked ? '' : '已锁定 · ') +
+                  (isSignature
+                      ? '回包签名判定 · 超时 ${cfg.timeoutMs ~/ 1000}s'
+                      : '短包整段相等判定 · 超时 ${cfg.timeoutMs ~/ 1000}s'),
               style: theme.textTheme.labelSmall?.copyWith(color: cs.outline),
             ),
             children: [
@@ -497,6 +516,7 @@ class _BurnMethodPageState extends State<BurnMethodPage> {
                     ? '固定头（本系列不拼包，留空）'
                     : '固定头（拼包用）',
                 value: cfg.headerHex,
+                enabled: _unlocked,
                 onSaved: (v) => cfg.update((c) => c.headerHex = v),
                 onDone: () => setState(() {}),
               ),
@@ -505,18 +525,21 @@ class _BurnMethodPageState extends State<BurnMethodPage> {
                     ? '结束指令（本系列不发，留空）'
                     : '结束指令（成功后发）',
                 value: cfg.finishHex,
+                enabled: _unlocked,
                 onSaved: (v) => cfg.update((c) => c.finishHex = v),
                 onDone: () => setState(() {}),
               ),
               _HexField(
                 label: '成功回包',
                 value: cfg.okReply,
+                enabled: _unlocked,
                 onSaved: (v) => cfg.update((c) => c.okReply = v),
                 onDone: () => setState(() {}),
               ),
               _HexField(
                 label: '失败回包',
                 value: cfg.failReply,
+                enabled: _unlocked,
                 onSaved: (v) => cfg.update((c) => c.failReply = v),
                 onDone: () => setState(() {}),
               ),
@@ -527,6 +550,7 @@ class _BurnMethodPageState extends State<BurnMethodPage> {
                       label: '每包字节',
                       value: cfg.chunkBytes,
                       accent: accent,
+                      enabled: _unlocked,
                       onSaved: (v) => cfg.update((c) => c.chunkBytes = v),
                     ),
                   ),
@@ -536,6 +560,7 @@ class _BurnMethodPageState extends State<BurnMethodPage> {
                       label: '等回包(ms)',
                       value: cfg.timeoutMs,
                       accent: accent,
+                      enabled: _unlocked,
                       onSaved: (v) => cfg.update((c) => c.timeoutMs = v),
                     ),
                   ),
@@ -545,6 +570,7 @@ class _BurnMethodPageState extends State<BurnMethodPage> {
                       label: '包间隔(ms)',
                       value: cfg.gapMs,
                       accent: accent,
+                      enabled: _unlocked,
                       onSaved: (v) => cfg.update((c) => c.gapMs = v),
                     ),
                   ),
@@ -554,6 +580,7 @@ class _BurnMethodPageState extends State<BurnMethodPage> {
                       label: '最少等(ms)',
                       value: cfg.minWaitMs,
                       accent: accent,
+                      enabled: _unlocked,
                       onSaved: (v) => cfg.update((c) => c.minWaitMs = v),
                     ),
                   ),
@@ -563,11 +590,13 @@ class _BurnMethodPageState extends State<BurnMethodPage> {
               Align(
                 alignment: Alignment.centerRight,
                 child: TextButton.icon(
-                  onPressed: () async {
-                    await cfg.resetCommands();
-                    if (mounted) setState(() {});
-                    _toast('指令参数已恢复本系列默认值');
-                  },
+                  onPressed: _unlocked
+                      ? () async {
+                          await cfg.resetCommands();
+                          if (mounted) setState(() {});
+                          _toast('指令参数已恢复本系列默认值');
+                        }
+                      : null,
                   icon: const Icon(Icons.restore, size: 17),
                   label: const Text('恢复默认指令'),
                 ),
@@ -804,52 +833,66 @@ class _EntryTile extends StatelessWidget {
     };
 
     return Material(
-      color: accent.withValues(alpha: 0.05),
-      borderRadius: BorderRadius.circular(12),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(12),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: accent.withValues(alpha: 0.22)),
-          ),
-          child: Row(
-            children: [
-              Container(
-                width: 38,
-                height: 38,
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  color: accent.withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(11),
-                ),
-                child: Icon(icon, size: 21, color: accent),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      mode.label,
-                      style: theme.textTheme.titleSmall
-                          ?.copyWith(fontWeight: FontWeight.w700),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      mode.hint,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodySmall
-                          ?.copyWith(color: cs.outline),
-                    ),
-                  ],
-                ),
-              ),
-              Icon(Icons.chevron_right, color: accent.withValues(alpha: 0.75)),
+      color: Colors.transparent,
+      child: Ink(
+        decoration: BoxDecoration(
+          // 填色 + 实边框：现场在强光下也能一眼看出这是「可以点的入口」
+          gradient: LinearGradient(
+            begin: Alignment.centerLeft,
+            end: Alignment.centerRight,
+            colors: [
+              accent.withValues(alpha: 0.22),
+              accent.withValues(alpha: 0.09),
             ],
+          ),
+          borderRadius: BorderRadius.circular(13),
+          border: Border.all(color: accent.withValues(alpha: 0.55), width: 1.2),
+        ),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(13),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+            child: Row(
+              children: [
+                Container(
+                  width: 40,
+                  height: 40,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: accent,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Icon(icon, size: 21, color: Colors.white),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        mode.label,
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w800,
+                          color: cs.onSurface,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        mode.hint,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: cs.onSurfaceVariant,
+                          height: 1.35,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Icon(Icons.chevron_right, color: accent, size: 24),
+              ],
+            ),
           ),
         ),
       ),
@@ -875,39 +918,64 @@ class _ColField extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(label, style: theme.textTheme.bodySmall),
-        const SizedBox(height: 5),
-        TextField(
-          controller: controller,
-          textCapitalization: TextCapitalization.characters,
-          textAlign: TextAlign.center,
-          maxLength: 2,
-          style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
-          decoration: InputDecoration(
-            hintText: hint,
-            counterText: '',
-            isDense: true,
-            contentPadding:
-                const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
-            enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(10),
-              borderSide: BorderSide(color: accent.withValues(alpha: 0.35)),
-            ),
-            focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(10),
-              borderSide: BorderSide(color: accent, width: 1.6),
+    final cs = theme.colorScheme;
+    return Container(
+      padding: const EdgeInsets.only(left: 11, right: 6, top: 4, bottom: 4),
+      decoration: BoxDecoration(
+        color: cs.surfaceContainerHighest.withValues(alpha: 0.5),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: accent.withValues(alpha: 0.32)),
+      ),
+      // 一行搞定：左边标签、右边一个小方框（原来是两个大框，太抢眼）
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodySmall?.copyWith(color: cs.onSurface),
             ),
           ),
-          onSubmitted: (_) => onDone(),
-          onTapOutside: (_) {
-            FocusScope.of(context).unfocus();
-            onDone();
-          },
-        ),
-      ],
+          SizedBox(
+            width: 48,
+            child: TextField(
+              controller: controller,
+              textCapitalization: TextCapitalization.characters,
+              textAlign: TextAlign.center,
+              maxLength: 2,
+              style: TextStyle(
+                fontSize: 15,
+                height: 1.1,
+                fontWeight: FontWeight.w700,
+                color: accent,
+              ),
+              decoration: InputDecoration(
+                hintText: hint,
+                counterText: '',
+                isDense: true,
+                filled: true,
+                fillColor: cs.surface,
+                contentPadding:
+                    const EdgeInsets.symmetric(horizontal: 4, vertical: 7),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8),
+                  borderSide: BorderSide(color: accent.withValues(alpha: 0.4)),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8),
+                  borderSide: BorderSide(color: accent, width: 1.6),
+                ),
+              ),
+              onSubmitted: (_) => onDone(),
+              onTapOutside: (_) {
+                FocusScope.of(context).unfocus();
+                onDone();
+              },
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -917,11 +985,15 @@ class _UuidLine extends StatelessWidget {
     required this.label,
     required this.value,
     required this.onEdit,
+    this.enabled = true,
   });
 
   final String label;
   final String value;
   final VoidCallback onEdit;
+
+  /// false = 锁着，不给改。
+  final bool enabled;
 
   @override
   Widget build(BuildContext context) {
@@ -948,13 +1020,13 @@ class _UuidLine extends StatelessWidget {
             ),
           ),
           TextButton(
-            onPressed: onEdit,
+            onPressed: enabled ? onEdit : null,
             style: TextButton.styleFrom(
               padding: const EdgeInsets.symmetric(horizontal: 8),
               minimumSize: const Size(0, 32),
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             ),
-            child: const Text('修改'),
+            child: Text(enabled ? '修改' : '已锁'),
           ),
         ],
       ),
@@ -968,12 +1040,16 @@ class _HexField extends StatefulWidget {
     required this.value,
     required this.onSaved,
     required this.onDone,
+    this.enabled = true,
   });
 
   final String label;
   final String value;
   final void Function(String v) onSaved;
   final VoidCallback onDone;
+
+  /// false = 锁着（只读，改不了）。
+  final bool enabled;
 
   @override
   State<_HexField> createState() => _HexFieldState();
@@ -1007,19 +1083,38 @@ class _HexFieldState extends State<_HexField> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final locked = !widget.enabled;
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(widget.label, style: theme.textTheme.bodySmall),
+          Row(
+            children: [
+              Text(widget.label, style: theme.textTheme.bodySmall),
+              if (locked) ...[
+                const SizedBox(width: 4),
+                Icon(Icons.lock_outline, size: 12, color: cs.outline),
+              ],
+            ],
+          ),
           const SizedBox(height: 4),
           TextField(
             controller: _ctrl,
-            style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
+            enabled: widget.enabled,
+            style: TextStyle(
+              fontFamily: 'monospace',
+              fontSize: 13,
+              color: locked ? cs.onSurfaceVariant : cs.onSurface,
+            ),
             decoration: InputDecoration(
               isDense: true,
               hintText: '留空 = 不用',
+              filled: true,
+              fillColor: locked
+                  ? cs.surfaceContainerHighest.withValues(alpha: 0.5)
+                  : null,
               contentPadding:
                   const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
               border: OutlineInputBorder(
@@ -1085,12 +1180,16 @@ class _NumField extends StatefulWidget {
     required this.value,
     required this.accent,
     required this.onSaved,
+    this.enabled = true,
   });
 
   final String label;
   final int value;
   final Color accent;
   final void Function(int v) onSaved;
+
+  /// false = 锁着（只读，改不了）。
+  final bool enabled;
 
   @override
   State<_NumField> createState() => _NumFieldState();
@@ -1138,11 +1237,15 @@ class _NumFieldState extends State<_NumField> {
         const SizedBox(height: 4),
         TextField(
           controller: _ctrl,
+          enabled: widget.enabled,
           keyboardType: TextInputType.number,
           textAlign: TextAlign.center,
           style: const TextStyle(fontSize: 13),
           decoration: InputDecoration(
             isDense: true,
+            filled: !widget.enabled,
+            fillColor: theme.colorScheme.surfaceContainerHighest
+                .withValues(alpha: 0.5),
             contentPadding:
                 const EdgeInsets.symmetric(horizontal: 4, vertical: 10),
             border: OutlineInputBorder(

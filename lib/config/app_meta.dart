@@ -8,14 +8,28 @@
 /// ═══════════════════════════════════════════════════════════════════
 library;
 
-const String kAppVersionName = '1.3.0';
-const int kAppVersionCode = 4;
+const String kAppVersionName = '1.3.1';
+const int kAppVersionCode = 5;
 
 /// App 名称（界面标题用）。
 const String kAppName = 'SN烧录';
 
 /// 各版本更新内容（新版在最前面）。
 const List<AppRelease> kAppReleases = <AppRelease>[
+  AppRelease(
+    version: '1.3.1',
+    code: 5,
+    date: '2026-12-09',
+    items: <String>[
+      '修 T11 烧录「设备没反应却说成功」：换系列后表格没重读，T11 按自己的列号读了自营的表，发出去是垃圾数据',
+      'T11 回包判定加严：只有 0x11/0x00 的短包才累积，混进其它字节直接清零，杜绝环境数据凑成 111111 的假成功',
+      '成功/失败弹窗都显示「发送」和「回包」原文，现场能一眼核对发的是什么',
+      '确认烧录弹窗显示字节数；整包少于 5 字节时红字提醒「大概是整包列配错了」',
+      '2 楼三个烧录入口改成填色卡片（实心图标 + 渐变底 + 实边框），对比度更强',
+      '2 楼两个列输入框改成一行一个小方框，不再占一大块',
+      '2 楼「服务与指令」默认上锁：UUID / 指令头 / 回包 / 时序都要点右上角解锁才能改',
+    ],
+  ),
   AppRelease(
     version: '1.3.0',
     code: 4,

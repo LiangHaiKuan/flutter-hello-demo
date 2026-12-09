@@ -81,12 +81,28 @@ class BurnTable extends ChangeNotifier {
   String? get error => _error;
   int get rowCount => _cells.length;
 
-  Future<void>? _loading;
+  /// 正在加载的系列（同一系列并发调用只跑一次）。
+  String _busyFor = '';
+  Future<void>? _busy;
 
   /// 首次读表格：先激活系列配置，再决定读哪份。
+  ///
+  /// **每次都要按系列重读**：以前这里把「第一次加载」的 future 永久缓存了，
+  /// 结果先开自营再进 T11，T11 拿到的还是自营那张表 —— 按 T11 的列号去取
+  /// 自营表的列，发出去就是一包垃圾数据（设备毫无反应，还被判定成成功）。
   Future<void> loadIfNeeded(String seriesId, SeriesSpec spec) {
-    if (_loadedFor == seriesId) return Future<void>.value();
-    return _loading ??= _load(seriesId, spec);
+    if (_loadedFor == seriesId && _busy == null) return Future<void>.value();
+    if (_busy != null && _busyFor == seriesId) return _busy!;
+    _busyFor = seriesId;
+    final task = _load(seriesId, spec);
+    _busy = task;
+    task.whenComplete(() {
+      if (identical(_busy, task)) {
+        _busy = null;
+        _busyFor = '';
+      }
+    });
+    return task;
   }
 
   Future<void> _load(String seriesId, SeriesSpec spec) async {

@@ -113,6 +113,12 @@ class _SingleBurnPageState extends State<SingleBurnPage> {
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
+  /// 长 hex 只显示头尾，弹窗里不至于刷满屏。
+  static String _shortHex(String hex) {
+    if (hex.length <= 60) return hex;
+    return '${hex.substring(0, 40)}…${hex.substring(hex.length - 12)}';
+  }
+
   /// 离开本页：先断蓝牙，再返回（现场要求「返回就得断开」）。
   Future<void> _leave() async {
     if (_leaving) return;
@@ -206,7 +212,9 @@ class _SingleBurnPageState extends State<SingleBurnPage> {
       if (!mounted) return;
       _logs.insert(0, (code: code, time: BurnHistory.nowText()));
 
-      final msg = '号码 $code 已写入\n设备回包：${outcome.receivedHex}';
+      final msg = '号码 $code\n'
+          '发送：${_shortHex(outcome.sentHex)}\n'
+          '回包：${outcome.receivedHex.isEmpty ? '无' : _shortHex(outcome.receivedHex)}';
 
       // 查表模式：保持连接，留在原页接着烧
       if (cfg.spec.keepConnected) {
@@ -252,8 +260,8 @@ class _SingleBurnPageState extends State<SingleBurnPage> {
   Future<void> _showFailure(BurnOutcome outcome) async {
     if (!mounted) return;
     final body = StringBuffer();
-    body.writeln('发送：${outcome.sentHex}');
-    body.writeln('收到：${outcome.receivedHex.isEmpty ? '无' : outcome.receivedHex}');
+    body.writeln('发送：${_shortHex(outcome.sentHex)}');
+    body.writeln('收到：${outcome.receivedHex.isEmpty ? '无' : _shortHex(outcome.receivedHex)}');
     if (outcome.detail.isNotEmpty) {
       body.writeln();
       body.writeln(outcome.detail);
