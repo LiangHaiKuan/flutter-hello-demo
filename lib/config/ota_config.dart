@@ -44,6 +44,13 @@ class OtaConfig extends ChangeNotifier {
   /// 蓝牙名称前缀 InnAIO- 固定写死在代码里，不做成配置。
   static const String kSmPrefix = 'smPrefix';
 
+  /// 版本号查询方式：true = 用 0x93 错位指令（回复内容多，含 MAC/SN/电量/TF）；
+  /// false = 用 `FF 55 AA 00 17` 正确指令（只回版本号，其它字段留空）。
+  ///
+  /// 全局默认 true（自营SN码系列），C3工牌通过 [OtaConfig.seriesDefaults]
+  /// 单独改成 false —— 见 `ProductSeries.defaultUseInfo93`。
+  static const String kUseInfo93 = 'useInfo93';
+
   /// 全部配置项的默认值（首次运行 / 文件缺失 / 字段缺失时使用）。
   static const Map<String, Object> kDefaults = {
     // 勾选：升级后版本必须与升级前不同，才算成功。
@@ -60,7 +67,15 @@ class OtaConfig extends ChangeNotifier {
     // T11 完整 SM 码前缀：C2010B35E6A6 中的 C2010B。后续换前缀改这里默认值
     // 或直接在 ④ 升级配置里改，不用动代码。
     kSmPrefix: 'C2010B',
+    // 版本查询方式默认用 0x93（错位指令，内容多）。C3 工牌在构造时覆盖为 false。
+    kUseInfo93: true,
   };
+
+  /// 系列级默认值覆盖（如 C3 的 kUseInfo93 = false）。
+  final Map<String, Object> seriesDefaults;
+
+  /// 取某个配置项的默认值：系列覆盖优先，其次全局默认。
+  Object? _defaultOf(String key) => seriesDefaults[key] ?? kDefaults[key];
 
   final Map<String, Object?> _values = Map<String, Object?>.from(kDefaults);
 
@@ -117,12 +132,31 @@ class OtaConfig extends ChangeNotifier {
 
   set smPrefix(String v) => _set(kSmPrefix, v.trim());
 
+  /// 是否用 0x93 错位指令查询版本号与设备信息。
+  ///
+  /// - true ：0x93（回复内容多：MAC / SN / 电量 / TF / 版本 ...）；
+  /// - false：`FF 55 AA 00 17`（正确指令，只回版本号，其它字段记录留空）。
+  bool get useInfo93 {
+    final v = _values[kUseInfo93];
+    if (v is bool) return v;
+    final def = _defaultOf(kUseInfo93);
+    return def is bool ? def : true;
+  }
+
+  set useInfo93(bool v) => _set(kUseInfo93, v);
+
   // -------------------- 读写 --------------------
 
   /// 所属系列（决定配置文件名，实现各系列参数互相隔离）。
   final String seriesId;
 
-  OtaConfig({this.seriesId = 'A4'});
+  OtaConfig({
+    this.seriesId = 'A4',
+    this.seriesDefaults = const {},
+  }) {
+    // 系列级默认值先落到 _values，文件缺失/字段缺失时即为该系列的默认行为。
+    _values.addAll(seriesDefaults);
+  }
 
   File? _cacheFile;
 
@@ -150,8 +184,8 @@ class OtaConfig extends ChangeNotifier {
         if (data is Map) {
           data.forEach((k, v) {
             // 只接受「已知 key + 同类型」的值，脏数据自动忽略
-            if (k is String && kDefaults.containsKey(k)) {
-              final def = kDefaults[k];
+            if (k is String && _defaultOf(k) != null) {
+              final def = _defaultOf(k);
               if (def is bool && v is bool) {
                 _values[k] = v;
               } else if (def is int && v is num) {

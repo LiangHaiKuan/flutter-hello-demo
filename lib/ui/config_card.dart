@@ -184,6 +184,21 @@ class ConfigCard extends StatelessWidget {
                   ? '升级前后版本号必须不同才算成功；相同 → 判为失败（不震动）'
                   : '不比对版本，回连成功后直接下发震动指令；前后版本号仍写入记录表',
             ),
+            // ---- 版本查询指令（仅自营SN码系列 / C3工牌显示）----
+            // 自营默认勾选（0x93 内容多），C3 默认不勾（用 0x17 正确指令）。
+            if (series?.supportsInfo93Switch ?? false) ...[
+              const _ConfigGap(),
+              _ConfigCheck(
+                icon: Icons.autorenew,
+                value: config.useInfo93,
+                onChanged: (v) => config.useInfo93 = v,
+                title: '使用错位 0x93 指令获取版本号和其他内容',
+                subtitle: config.useInfo93
+                    ? '当前用 0x93 错位指令：能拿到 MAC / SN / 电量 / TF / 版本号等更多内容'
+                    : '当前用 FF 55 AA 00 17 正确指令：只能拿到版本号（vX.Y.Z），'
+                        '记录表中其它设备信息列留空',
+              ),
+            ],
             const _ConfigGap(),
             _ConfigCheck(
               icon: Icons.volume_up_outlined,

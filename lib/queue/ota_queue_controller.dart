@@ -48,6 +48,10 @@ class OtaQueueController extends ChangeNotifier {
   /// 马达震动指令协议（由首页按所选系列注入，启动前设置）。
   MotorFeedbackMode motorFeedback = MotorFeedbackMode.legacyEcho;
 
+  /// 版本查询指令（由首页「升级配置」注入，启动前设置）。
+  /// true = 0x93 错位指令（内容多）；false = FF 55 AA 00 17（只回版本号）。
+  bool useInfo93 = true;
+
   // 增量汇总计数：任务终结时增减，避免 UI 每帧遍历整个任务列表。
   int _successCount = 0;
   int _failedCount = 0;
@@ -268,6 +272,7 @@ class OtaQueueController extends ChangeNotifier {
       compareVersion: compareVersion,
       testMode: testMode,
       motorFeedback: motorFeedback,
+      useInfo93: useInfo93,
     );
 
     if (result.success) {

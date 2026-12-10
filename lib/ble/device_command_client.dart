@@ -419,6 +419,149 @@ class DeviceCommandClient {
     }
   }
 
+  // ═══════════════════════════════════════════════════════════════════
+  // 版本号查询（0x17 正确指令）—— C3 / 自营（可切换）使用
+  // ═══════════════════════════════════════════════════════════════════
+
+  /// `0x17` 版本查询指令（4 字节）。
+  ///
+  /// 设备侧拼帧逻辑被 `#if 0` 关掉了，4 字节裸指令可直接受理。
+  static List<int> get queryVersion017Command =>
+      [0xFF, 0x55, 0xAA, 0x00, 0x17];
+
+  /// 用 `FF 55 AA 00 17` 查询版本号（正确指令）。
+  ///
+  /// 回包只有版本号（+ 硬编码日期），拿不到 MAC/电量/TF 等；
+  /// 解析走 [DeviceInfoParser.parseVersion017] 的宽松规则：
+  /// 不信长度字段、允许缺帧尾、按 `vX.Y.Z` 正则取版本。
+  ///
+  /// 失败（无回包 / 解析不出 X.Y.Z）返回 null，内部自动重试 [attempts] 次。
+  static Future<DeviceInfo?> queryVersion017(
+    BluetoothDevice device, {
+    Duration timeout = const Duration(seconds: 4),
+    int attempts = 2,
+  }) async {
+    final chars = _locateNusChars(device);
+    if (chars == null) {
+      _log('⚠️ 未找到 NUS 服务/特征，无法查询版本号（0x17）');
+      return null;
+    }
+
+    for (var attempt = 1; attempt <= attempts; attempt++) {
+      final info = await _queryVersion017Once(chars.$1, chars.$2, timeout);
+      if (info != null) return info;
+      if (attempt < attempts) {
+        _log('⚠️ 第 $attempt/$attempts 次 0x17 查询失败，立即重试');
+      }
+    }
+    _log('❌ 0x17 版本查询失败（已重试 $attempts 次）');
+    return null;
+  }
+
+  /// 单次 0x17 查询：订阅 → 下发 → 累积字节 → 帧尾或静默 120ms 后解析。
+  static Future<DeviceInfo?> _queryVersion017Once(
+    BluetoothCharacteristic rx,
+    BluetoothCharacteristic tx,
+    Duration timeout,
+  ) async {
+    final cmd = queryVersion017Command;
+    _log('🔍 下发 0x17 版本查询指令: ${_hex(cmd)}');
+
+    final buffer = <int>[];
+    final completer = Completer<DeviceInfo?>();
+    StreamSubscription<List<int>>? sub;
+    Timer? settle;
+    var ready = false;
+
+    void parseAndComplete() {
+      if (completer.isCompleted || buffer.isEmpty) return;
+      final r = DeviceInfoParser.parseVersion017(buffer);
+      if (r.info != null) {
+        completer.complete(r.info);
+      } else {
+        // 解析不出来可能还在分包：不立刻判死，等后续数据或超时兜底
+        _log('⚠️ 0x17 回包暂时解析失败: ${r.error}');
+      }
+    }
+
+    void onData(List<int> value) {
+      if (!ready || completer.isCompleted) return;
+      buffer.addAll(value);
+      settle?.cancel();
+      if (DeviceInfoParser.containsVersion017Tail(buffer)) {
+        // 已收全帧（帧尾到了），立即解析
+        parseAndComplete();
+        return;
+      }
+      // 没有帧尾：静默 120ms 后按已收到的内容宽松解析
+      settle = Timer(const Duration(milliseconds: 120), parseAndComplete);
+    }
+
+    try {
+      await tx.setNotifyValue(true);
+      sub = tx.onValueReceived.listen(onData);
+      // BehaviorSubject 订阅瞬间会重放上一条旧帧，先排空 60ms
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      buffer.clear();
+      ready = true;
+    } catch (e) {
+      _log('⚠️ 订阅 TX 通知失败: $e');
+      settle?.cancel();
+      await sub?.cancel();
+      return null;
+    }
+
+    var sent = false;
+    try {
+      await rx.write(cmd, withoutResponse: false);
+      sent = true;
+    } catch (e) {
+      _log('带响应写入失败，降级为无响应写入: $e');
+      try {
+        await rx.write(cmd, withoutResponse: true);
+        sent = true;
+      } catch (e2) {
+        _log('无响应写入也失败: $e2');
+      }
+    }
+    if (!sent) {
+      settle?.cancel();
+      await sub.cancel();
+      try {
+        await tx.setNotifyValue(false);
+      } catch (_) {}
+      return null;
+    }
+
+    try {
+      final r = await completer.future.timeout(timeout, onTimeout: () => null);
+      if (r != null) {
+        _log('✅ 0x17 版本号: ${r.firmwareVersion}（原始: ${r.rawReplyHex}）');
+        return r;
+      }
+      // 超时：把已经收到的部分再压一次，能提出 X.Y.Z 也算成功（宽松）
+      _log('⚠️ ${timeout.inSeconds}秒内未收到 0x17 完整回包'
+          '（已收 ${buffer.length} 字节）');
+      if (buffer.isNotEmpty) {
+        _log('   已收原始数据: ${_hex(buffer)}');
+        final parsed = DeviceInfoParser.parseVersion017(buffer);
+        if (parsed.info != null) {
+          _log('ℹ️ 按已收到的内容解析成功: '
+              '${parsed.info!.firmwareVersion}（缺帧尾，已放宽）');
+          return parsed.info;
+        }
+        _log('   ${parsed.error}');
+      }
+      return null;
+    } finally {
+      settle?.cancel();
+      await sub?.cancel();
+      try {
+        await tx.setNotifyValue(false);
+      } catch (_) {}
+    }
+  }
+
   /// 定位 NUS 服务下的读写特征。
   static (BluetoothCharacteristic, BluetoothCharacteristic)? _locateNusChars(
       BluetoothDevice device) {

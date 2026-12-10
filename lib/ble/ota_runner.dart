@@ -79,7 +79,7 @@ enum OtaStage {
   connecting,
   discoveringServices,
 
-  /// 正在查询设备信息/版本号（0x93 指令）。
+  /// 正在查询设备信息/版本号（0x93 错位指令 或 0x17 正确指令）。
   queryingVersion,
   upgrading,
 
@@ -172,6 +172,12 @@ class OtaRunner implements BaseOtaCallback {
   /// - c3VibrateAck：C3 正确指令，收到状态帧才成功。
   MotorFeedbackMode _motorFeedback = MotorFeedbackMode.legacyEcho;
 
+  /// 版本号查询用哪条指令（④「使用错位 0x93 指令」开关）。
+  ///
+  /// - true ：0x93 错位指令，回复内容多（MAC / SN / 电量 / TF / 版本 ...）；
+  /// - false：`FF 55 AA 00 17` 正确指令，只回版本号，其它字段记录留空。
+  bool _useInfo93 = true;
+
   /// 是否做「升级前后版本对比」（首页「升级配置」里的复选框，默认开）。
   ///
   /// - true ：升级后版本 ≠ 升级前版本才算成功，比对通过才下发震动指令；
@@ -211,6 +217,7 @@ class OtaRunner implements BaseOtaCallback {
     bool compareVersion = true,
     bool testMode = false,
     MotorFeedbackMode motorFeedback = MotorFeedbackMode.legacyEcho,
+    bool useInfo93 = true,
   }) async {
     final sw = Stopwatch()..start();
     _sw = sw;
@@ -221,6 +228,7 @@ class OtaRunner implements BaseOtaCallback {
     _compareVersion = compareVersion;
     _testMode = testMode;
     _motorFeedback = motorFeedback;
+    _useInfo93 = useInfo93;
     _timedOut = false;
     _postVerifyStarted = false;
     _infoBefore = null;
@@ -297,9 +305,9 @@ class OtaRunner implements BaseOtaCallback {
 
       if (_aborted) return _cancelledResult(sw);
 
-      // 4. 升级前查询设备信息 / 版本号（0x93）
+      // 4. 升级前查询设备信息 / 版本号（0x93 错位指令 或 0x17 正确指令）
       //    作用：① 记录升级前版本，供升级后做版本比对（闭环判据）；
-      //         ② 采集 MAC / SN / 电量 / TF / RSSI 等产线数据。
+      //         ② 采集 MAC / SN / 电量 / TF / RSSI 等产线数据（仅 0x93 有）。
       //    查询失败不阻断升级（继续 OTA），但最终会因「无法比对版本」判失败。
       //    特殊设备（keepConnection，如 R4-7/WeCom Note）没有 NUS 指令通道，
       //    直接跳过，避免白白等待 2×5 秒超时。
@@ -307,7 +315,7 @@ class OtaRunner implements BaseOtaCallback {
       if (!_keepConnection && !_testMode) {
         _notifyStage(OtaStage.queryingVersion);
         _log('🔍 升级前查询设备信息与版本号...');
-        final before = await DeviceCommandClient.queryDeviceInfo(
+        final before = await _queryInfo(
           device,
           attempts: _infoQueryAttempts,
         );
@@ -738,6 +746,24 @@ class OtaRunner implements BaseOtaCallback {
     }
   }
 
+  /// 当前查询指令的简称（日志 / 失败原因里用）。
+  String get _queryCmdLabel => _useInfo93 ? '0x93' : '0x17';
+
+  /// 按 ④「使用错位 0x93 指令」配置查询设备信息 / 版本号。
+  ///
+  /// - 勾选（自营系列默认）：`0x93` 错位指令，回复内容多；
+  /// - 不勾（C3 工牌默认）：`FF 55 AA 00 17` 正确指令，只回版本号。
+  Future<DeviceInfo?> _queryInfo(BluetoothDevice dev,
+      {required int attempts}) {
+    if (_useInfo93) {
+      _log('🔍 使用 0x93 指令查询（错位指令，回复内容多）');
+      return DeviceCommandClient.queryDeviceInfo(dev, attempts: attempts);
+    }
+    _log('🔍 使用 0x17 正确指令查询版本号（FF 55 AA 00 17，'
+        '只能拿到版本号，其它设备信息留空）');
+    return DeviceCommandClient.queryVersion017(dev, attempts: attempts);
+  }
+
   /// 按系列协议下发「马达持续震动」指令并等待确认回包。
   ///
   /// - legacyEcho（A4 / T11 等）：产测遗留指令 `FF 55 AA 02 90 01 00`，
@@ -762,7 +788,7 @@ class OtaRunner implements BaseOtaCallback {
 
     _notifyStage(OtaStage.queryingVersion);
     _log('🔍 升级后查询设备信息与版本号（用于版本比对）...');
-    final after = await DeviceCommandClient.queryDeviceInfo(
+    final after = await _queryInfo(
       dev,
       attempts: _infoQueryAttemptsAfter,
     );
@@ -781,7 +807,7 @@ class OtaRunner implements BaseOtaCallback {
     } else {
       _log('❌ 升级后查询设备信息失败，无法完成版本比对');
       _finish(OtaResult.fail(
-          '升级后版本查询失败（0x93 无回包），无法确认升级是否生效，'
+          '升级后版本查询失败（$_queryCmdLabel 无回包），无法确认升级是否生效，'
           '该台需单独复检',
           durationMs: sw.elapsedMilliseconds));
       return;
@@ -806,7 +832,7 @@ class OtaRunner implements BaseOtaCallback {
       _log('❌ 升级后查询设备信息失败，无法确认升级是否生效');
       _finish(OtaResult.fail(
           vBefore.isEmpty
-              ? '升级后版本查询失败（0x93 无回包）。旧固件本就无此接口，'
+              ? '升级后版本查询失败（$_queryCmdLabel 无回包）。旧固件本就无此接口，'
                   '升级后仍查不到 → 无法确认升级是否生效，该台需单独复检'
               : '升级后设备未上报版本号（升级前: $vBefore），该台需单独复检',
           durationMs: sw.elapsedMilliseconds));
@@ -874,7 +900,7 @@ class OtaRunner implements BaseOtaCallback {
     // 版本号照读（只记录，不比对）——产线数据表仍需前后版本
     _notifyStage(OtaStage.queryingVersion);
     _log('🔍 升级后查询设备信息与版本号（本次只记录，不做比对）...');
-    final after = await DeviceCommandClient.queryDeviceInfo(
+    final after = await _queryInfo(
       dev,
       attempts: _infoQueryAttemptsAfter,
     );

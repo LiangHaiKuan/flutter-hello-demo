@@ -108,7 +108,15 @@ class _HomePageState extends State<HomePage> {
   late final RecordStore _records = RecordStore(seriesId: widget.series.id);
 
   /// 产线升级配置（按系列隔离持久化：A4 用 config.json，其它系列各自文件）。
-  late final OtaConfig _config = OtaConfig(seriesId: widget.series.id);
+  ///
+  /// 版本查询方式的默认值随系列走：自营系列默认勾选 0x93，C3 默认用 0x17。
+  late final OtaConfig _config = OtaConfig(
+    seriesId: widget.series.id,
+    seriesDefaults: <String, Object>{
+      if (widget.series.supportsInfo93Switch)
+        OtaConfig.kUseInfo93: widget.series.defaultUseInfo93,
+    },
+  );
 
   /// 黑白名单仓库（按系列隔离持久化；默认都不启用，不做任何拦截）。
   late final CodeListStore _codeLists = CodeListStore(seriesId: widget.series.id);
@@ -414,6 +422,7 @@ class _HomePageState extends State<HomePage> {
     _queue.compareVersion = _config.compareVersion;
     _queue.testMode = _config.testMode;
     _queue.motorFeedback = widget.series.motorFeedback;
+    _queue.useInfo93 = _config.useInfo93;
 
     _queue.onDeviceFinished = (task, result) =>
         _records.addFromResult(task.recordId ?? task.sn, result);
@@ -468,6 +477,25 @@ class _HomePageState extends State<HomePage> {
         '② 为占坑：本系列广播包过滤尚未适配，暂不能开始升级',
       '「前后版本对比」开启时，版本变化才算成功（可在 ④ 升级配置中关闭）',
       '「纯测试模式」只确认 bin 完整下发，不验证是否真的刷成功（正式生产勿开）',
+      // ---- 版本查询指令说明（自营SN码系列 / C3工牌）----
+      if (widget.series.supportsInfo93Switch &&
+          widget.series.defaultUseInfo93) ...[
+        '版本查询指令：默认 0x93（错位指令）—— 回复内容多（MAC / SN / 电量 / TF / '
+            '版本等）；这条指令本身是错位的，但产线目前仍在大量使用，协议不动',
+        '不需要这些额外内容时，可在 ④ 取消勾选「使用错位 0x93 指令」，'
+            '改用正确的 FF 55 AA 00 17 只查版本号',
+        '改用 FF 55 AA 00 17 后只能拿到版本号，记录表中 MAC / 电量 / TF 等列留空，'
+            '不会填假数据（有什么记什么，没有就空）',
+      ],
+      if (widget.series.supportsInfo93Switch &&
+          !widget.series.defaultUseInfo93) ...[
+        '版本查询指令（C3 正确指令）：下发 FF 55 AA 00 17，设备回复一段文本，'
+            '形如 "2025/01/01-12:00:00 v2.0.6"；升级前后版本都用这条指令查询与比对',
+        '回复里的日期 2025/01/01-12:00:00 是固件里写死的字符、永远不变，'
+            '不能当版本判据；只用正则取 vX.Y.Z 作为版本号',
+        'C3 以后不再移植 0x93 错位指令，因此拿不到 MAC / SN / 电量 / TF 等信息，'
+            '记录表这些列留空；若个别固件仍带 0x93，可在 ④ 勾选「使用错位 0x93 指令」获取',
+      ],
       if (widget.series.motorFeedback == MotorFeedbackMode.legacyEcho)
         '马达震动指令是错的：下发 FF 55 AA 02 90 01 00，设备回传同一串 —— '
             '这条是产测协议一直延续下来的错误指令；通信协议保持不动，错将错就错'

@@ -144,7 +144,19 @@ class DeviceInfoParser {
   /// 查询指令字（App → 设备）。
   static const int cmdQueryInfo = 0x93;
 
-  /// 回包尾部（4 字节）。
+  /// 查询指令字（App → 设备）：0x17 版本查询（**正确指令**）。
+  ///
+  /// 回包格式（R4-6 固件实测，46 字节）：
+  ///   `FF 55 AA 1B 17 "2025/01/01-12:00:00 v2.0.6" 00 00×9 FF 55 AA 00 2F`
+  ///
+  /// 坑（已在解析里规避）：
+  /// - 长度字段 `0x1B`=27 与实发 38 字节 payload **不一致**，不能信 LEN；
+  /// - 多出 1 个 `\0` + 9 个 `0x00` 填充（固件按 sizeof 全量 memcpy）；
+  /// - 日期是字符字面量硬编码（永不变），**只能取 vX.Y.Z 当版本**；
+  /// - 设备 malloc 失败时不回包，只能靠超时判断。
+  static const int cmdQueryVersion017 = 0x17;
+
+  /// 回包尾部（帧尾 5 字节）。
   static const List<int> frameTail = [0xFF, 0x55, 0xAA, 0x00, 0x2F];
 
   // ---- 字段键名（稳定，勿改）----
@@ -376,6 +388,86 @@ class DeviceInfoParser {
     );
   }
 
+  // -------------------- 0x17 版本查询回包（放宽解析）--------------------
+
+  /// 缓冲区里是否已经出现 0x17 回包的帧尾 `FF 55 AA 00 2F`。
+  ///
+  /// 只用于「可以提前收工」的判断；没等到帧尾也能按超时后已收到的内容解析。
+  static bool containsVersion017Tail(List<int> buf) =>
+      _indexOfSeq(buf, frameTail, 0) >= 0;
+
+  /// 解析 0x17 版本查询回包（**宽松**：不依赖长度字段，不要求帧完整）。
+  ///
+  /// 容错点（产线实测踩过的）：
+  /// - 帧头不一定在缓冲区下标 0（通知分包 / 前置垃圾数据）；
+  /// - 长度字段与实发字节数不一致 → 完全不用它；
+  /// - `\0` 之后还有 9 个 `0x00` 填充，帧尾也可能还没到 → 遇 `0x00` 就截断；
+  /// - 日期 "2025/01/01-12:00:00" 是硬编码，不能当版本 → 只按正则取 `vX.Y.Z`；
+  /// - 兼容大写 `V`、兼容没有 `v` 前缀。
+  ///
+  /// 解析成功后只填 [kFirmwareVersion] 一个字段，其它设备信息字段保持空
+  /// （CSV / 表格对应列自然留空）。
+  static DeviceInfoParseResult parseVersion017(List<int> reply) {
+    final buf = Uint8List.fromList(reply);
+    if (buf.length < 6) {
+      return DeviceInfoParseResult(
+          error: '0x17 回包过短（${buf.length} 字节），无法解析');
+    }
+
+    // 1. 找帧头：FF 55 AA ?? 17（第 4 字节是命令字，长度字段不校验）
+    var start = -1;
+    for (var i = 0; i + 5 <= buf.length; i++) {
+      if (buf[i] == frameHead0 &&
+          buf[i + 1] == frameHead1 &&
+          buf[i + 2] == frameHead2 &&
+          buf[i + 4] == cmdQueryVersion017) {
+        start = i;
+        break;
+      }
+    }
+    if (start < 0) {
+      return DeviceInfoParseResult(
+          error: '0x17 回包未找到帧头（应 FF 55 AA ?? 17），'
+              '原始: ${toHex(buf.take(32).toList())}');
+    }
+
+    final payloadStart = start + 5;
+
+    // 2. 载荷结束位置：优先帧尾，其次第一个 0x00，否则到缓冲区末尾（分包未完）
+    var payloadEnd = buf.length;
+    final tailIdx = _indexOfSeq(buf, frameTail, payloadStart);
+    if (tailIdx >= 0) payloadEnd = tailIdx;
+    final nulIdx = _indexOfByte(buf, 0x00, payloadStart, payloadEnd);
+    if (nulIdx >= 0) payloadEnd = nulIdx;
+    if (payloadEnd < payloadStart) payloadEnd = payloadStart;
+
+    final payload =
+        Uint8List.fromList(Uint8List.sublistView(buf, payloadStart, payloadEnd));
+    final text = _asciiTrim(payload);
+
+    // 3. 版本号：不按偏移，正则取第一段 X.Y.Z
+    final m = RegExp(r'[vV]?\s*(\d+)\.(\d+)\.(\d+)').firstMatch(text);
+    if (m == null) {
+      return DeviceInfoParseResult(
+          error: '0x17 回包未找到版本号（X.Y.Z）；文本: "$text"；'
+              '原始: ${toHex(buf.sublist(start))}');
+    }
+    final version = 'v${m.group(1)}.${m.group(2)}.${m.group(3)}';
+
+    final frameEnd = tailIdx >= 0 ? tailIdx + frameTail.length : buf.length;
+    final replyEnd = frameEnd <= buf.length ? frameEnd : buf.length;
+
+    return DeviceInfoParseResult(
+      info: DeviceInfo(
+        values: <String, Object?>{kFirmwareVersion: version},
+        rawPayload: payload,
+        rawReply: Uint8List.fromList(
+            Uint8List.sublistView(buf, start, replyEnd)),
+        unknownFields: const <String>[],
+      ),
+    );
+  }
+
   // -------------------- 小工具 --------------------
 
   static bool _matchesAt(Uint8List buf, int offset, List<int> pattern) {
@@ -384,6 +476,33 @@ class DeviceInfoParser {
       if (buf[offset + i] != pattern[i]) return false;
     }
     return true;
+  }
+
+  /// [needle] 在 [haystack] 中首次出现的下标（从 [from] 开始），没有返回 -1。
+  static int _indexOfSeq(List<int> haystack, List<int> needle, int from) {
+    if (needle.isEmpty) return -1;
+    for (var i = (from < 0 ? 0 : from);
+        i + needle.length <= haystack.length;
+        i++) {
+      var ok = true;
+      for (var j = 0; j < needle.length; j++) {
+        if (haystack[i + j] != needle[j]) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) return i;
+    }
+    return -1;
+  }
+
+  /// [value] 在 `[from, end)` 区间内首次出现的下标，没有返回 -1。
+  static int _indexOfByte(List<int> buf, int value, int from, int end) {
+    final stop = end > buf.length ? buf.length : end;
+    for (var i = (from < 0 ? 0 : from); i < stop; i++) {
+      if (buf[i] == value) return i;
+    }
+    return -1;
   }
 
   static String _hex2(int b) =>

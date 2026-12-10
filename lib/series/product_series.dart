@@ -41,6 +41,8 @@ class ProductSeries {
     this.pageTitle,
     this.connectMode = SeriesConnectMode.snBroadcast,
     this.motorFeedback = MotorFeedbackMode.legacyEcho,
+    this.supportsInfo93Switch = false,
+    this.defaultUseInfo93 = true,
   });
 
   /// 系列标识（数据记录目录名、日志前缀等使用，勿用中文）。
@@ -72,6 +74,18 @@ class ProductSeries {
   /// 默认沿用产测协议遗留的错误指令（原样回显即算成功），
   /// C3 工牌用 2026-12 确认的正确指令（状态帧回包）。
   final MotorFeedbackMode motorFeedback;
+
+  /// ④ 升级配置里是否显示「使用错位 0x93 指令获取版本号和其他内容」复选框。
+  ///
+  /// 只有已适配 0x93 / 0x17 两条版本查询指令的系列才显示
+  /// （自营SN码系列、C3工牌）；其它系列保持原有行为，界面不变。
+  final bool supportsInfo93Switch;
+
+  /// 上述复选框的默认值。
+  ///
+  /// - 自营SN码系列：true（目前仍在大量使用 0x93 错位指令，它回复内容多）；
+  /// - C3工牌：false（以后不再移植 0x93 错位指令，默认用 `FF 55 AA 00 17`）。
+  final bool defaultUseInfo93;
 
   /// 选择页上的状态标签。
   String get statusLabel => switch (workKind) {
@@ -121,6 +135,10 @@ const List<ProductSeries> kProductSeriesList = <ProductSeries>[
     pageTitle: '自营系列批量OTA升级工具',
     description: 'A4 / A4Pro / A4Plus / R4-6 / D1 · 扫码枪输入 SM 码',
     workKind: SeriesWorkKind.snBatch,
+    // 自营系列：0x93 错位指令与 0x17 正确指令都已支持，默认继续用 0x93
+    // （回复内容多：MAC/SN/电量/TF/版本等），④ 里可切换成 0x17。
+    supportsInfo93Switch: true,
+    defaultUseInfo93: true,
   ),
   ProductSeries(
     id: 'T11',
@@ -138,6 +156,10 @@ const List<ProductSeries> kProductSeriesList = <ProductSeries>[
     workKind: SeriesWorkKind.snBatch,
     connectMode: SeriesConnectMode.bleNameExact,
     motorFeedback: MotorFeedbackMode.c3VibrateAck,
+    // C3：以后不再移植 0x93 错位指令，默认用 0x17 正确指令查版本；
+    // ④ 里可手动勾回 0x93（若个别固件仍带这条指令）。
+    supportsInfo93Switch: true,
+    defaultUseInfo93: false,
   ),
   ProductSeries(
     id: 'R4_7',
