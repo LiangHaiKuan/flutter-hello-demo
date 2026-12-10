@@ -413,6 +413,7 @@ class _HomePageState extends State<HomePage> {
     // 运行时配置快照：本次队列按「点开始那一刻」的设置执行
     _queue.compareVersion = _config.compareVersion;
     _queue.testMode = _config.testMode;
+    _queue.motorFeedback = widget.series.motorFeedback;
 
     _queue.onDeviceFinished = (task, result) =>
         _records.addFromResult(task.recordId ?? task.sn, result);
@@ -467,6 +468,13 @@ class _HomePageState extends State<HomePage> {
         '② 为占坑：本系列广播包过滤尚未适配，暂不能开始升级',
       '「前后版本对比」开启时，版本变化才算成功（可在 ④ 升级配置中关闭）',
       '「纯测试模式」只确认 bin 完整下发，不验证是否真的刷成功（正式生产勿开）',
+      if (widget.series.motorFeedback == MotorFeedbackMode.legacyEcho)
+        '马达震动指令是错的：下发 FF 55 AA 02 90 01 00，设备回传同一串 —— '
+            '这条是产测协议一直延续下来的错误指令；通信协议保持不动，错将错就错'
+            '（设备能原样回包即判成功）',
+      if (widget.series.motorFeedback == MotorFeedbackMode.c3VibrateAck)
+        '马达震动指令（正确指令）：下发 FF 55 AA 01 90 01，设备开始持续震动，'
+            '随后回复 FF 55 AA 01 90 00 FF 55 AA 00 2F；收到该回包即判定本台成功',
       '成功设备马达会持续震动（不震动的单台单独处理）',
     ];
 

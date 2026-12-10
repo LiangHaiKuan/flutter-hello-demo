@@ -6,6 +6,7 @@ import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import '../ota/base/base_ota_callback.dart';
 import '../ota/constant/telink_status.dart';
 import '../ota/telink/telink_ota_handler.dart';
+import '../series/product_series.dart';
 import '../util/a4_log.dart';
 import 'device_command_client.dart';
 import 'device_info.dart';
@@ -165,6 +166,12 @@ class OtaRunner implements BaseOtaCallback {
   /// 本次收尾是否保留连接不主动断开（特殊设备）。
   bool _keepConnection = false;
 
+  /// 马达震动指令协议（随系列走，见 [MotorFeedbackMode]）。
+  ///
+  /// - legacyEcho：产测遗留的错误指令，原样回显即成功（A4 / T11 等）；
+  /// - c3VibrateAck：C3 正确指令，收到状态帧才成功。
+  MotorFeedbackMode _motorFeedback = MotorFeedbackMode.legacyEcho;
+
   /// 是否做「升级前后版本对比」（首页「升级配置」里的复选框，默认开）。
   ///
   /// - true ：升级后版本 ≠ 升级前版本才算成功，比对通过才下发震动指令；
@@ -203,6 +210,7 @@ class OtaRunner implements BaseOtaCallback {
     bool keepConnection = false,
     bool compareVersion = true,
     bool testMode = false,
+    MotorFeedbackMode motorFeedback = MotorFeedbackMode.legacyEcho,
   }) async {
     final sw = Stopwatch()..start();
     _sw = sw;
@@ -212,6 +220,7 @@ class OtaRunner implements BaseOtaCallback {
     _keepConnection = keepConnection;
     _compareVersion = compareVersion;
     _testMode = testMode;
+    _motorFeedback = motorFeedback;
     _timedOut = false;
     _postVerifyStarted = false;
     _infoBefore = null;
@@ -729,6 +738,21 @@ class OtaRunner implements BaseOtaCallback {
     }
   }
 
+  /// 按系列协议下发「马达持续震动」指令并等待确认回包。
+  ///
+  /// - legacyEcho（A4 / T11 等）：产测遗留指令 `FF 55 AA 02 90 01 00`，
+  ///   设备原样回传同一串才算成功（出错也照用，错将错就错）；
+  /// - c3VibrateAck（C3 工牌）：正确指令 `FF 55 AA 01 90 01`，
+  ///   设备震动后回 `FF 55 AA 01 90 00 FF 55 AA 00 2F` 才算成功。
+  Future<bool> _sendMotorCommand(BluetoothDevice dev) {
+    if (_motorFeedback == MotorFeedbackMode.c3VibrateAck) {
+      _log('📨 使用 C3 正确马达指令：FF 55 AA 01 90 01 '
+          '（期望回包 FF 55 AA 01 90 00 FF 55 AA 00 2F）');
+      return DeviceCommandClient.sendC3MotorVibrateCommand(dev);
+    }
+    return DeviceCommandClient.sendMotorVibrateCommand(dev);
+  }
+
   /// 模式 A（默认）：升级后再次查询版本号，与升级前比对。
   ///
   /// 判据（按产线要求）：升级前版本 ≠ 升级后版本，才算升级成功。
@@ -800,7 +824,7 @@ class OtaRunner implements BaseOtaCallback {
 
     // 版本比对通过 → 下发马达震动指令并等待一致回包
     _log('📨 下发「马达持续震动」指令（本台升级成功的最终确认）...');
-    final cmdOk = await DeviceCommandClient.sendMotorVibrateCommand(dev);
+    final cmdOk = await _sendMotorCommand(dev);
     if (_aborted) {
       _finish(OtaResult(success: false, errorMessage: '已取消',
           durationMs: sw.elapsedMilliseconds));
@@ -829,7 +853,7 @@ class OtaRunner implements BaseOtaCallback {
     _log('🔧 已关闭「前后版本对比」：回连成功后直接下发震动指令（不比对版本）');
     _notifyStage(OtaStage.verifying);
     _log('📨 下发「马达持续震动」指令（OTA 完成通知）...');
-    var cmdOk = await DeviceCommandClient.sendMotorVibrateCommand(dev);
+    var cmdOk = await _sendMotorCommand(dev);
     if (_aborted) {
       _finish(OtaResult(success: false, errorMessage: '已取消',
           durationMs: sw.elapsedMilliseconds));
@@ -844,7 +868,7 @@ class OtaRunner implements BaseOtaCallback {
             durationMs: sw.elapsedMilliseconds));
         return;
       }
-      cmdOk = await DeviceCommandClient.sendMotorVibrateCommand(dev);
+      cmdOk = await _sendMotorCommand(dev);
     }
 
     // 版本号照读（只记录，不比对）——产线数据表仍需前后版本

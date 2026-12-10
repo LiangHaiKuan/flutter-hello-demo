@@ -40,6 +40,7 @@ class ProductSeries {
     this.filterReady = true,
     this.pageTitle,
     this.connectMode = SeriesConnectMode.snBroadcast,
+    this.motorFeedback = MotorFeedbackMode.legacyEcho,
   });
 
   /// 系列标识（数据记录目录名、日志前缀等使用，勿用中文）。
@@ -66,6 +67,12 @@ class ProductSeries {
   /// 扫码后怎么找到目标设备（见 [SeriesConnectMode]）。
   final SeriesConnectMode connectMode;
 
+  /// 升级成功后的「马达震动」指令采用哪套协议（见 [MotorFeedbackMode]）。
+  ///
+  /// 默认沿用产测协议遗留的错误指令（原样回显即算成功），
+  /// C3 工牌用 2026-12 确认的正确指令（状态帧回包）。
+  final MotorFeedbackMode motorFeedback;
+
   /// 选择页上的状态标签。
   String get statusLabel => switch (workKind) {
         SeriesWorkKind.generic => '通用',
@@ -89,6 +96,19 @@ enum SeriesConnectMode {
   /// 蓝牙名称精确匹配：SM 码本身就是蓝牙广播名（C3 工牌，如
   /// `ZEEKR20260101800009`），原样直接连接，记录 / 黑白名单也用原码。
   bleNameExact,
+}
+
+/// 升级成功后「马达持续震动」指令的协议版本。
+///
+/// - [legacyEcho]：产测协议一直沿用的**错误**指令
+///   `FF 55 AA 02 90 01 00`，设备原样回传同一串。固件通信协议不改，
+///   错将错就错，能回包即判成功（自营SN码系列 / T11 等在用）。
+/// - [c3VibrateAck]：C3 工牌的**正确**指令 `FF 55 AA 01 90 01`，
+///   设备震动后回状态帧 `FF 55 AA 01 90 00 FF 55 AA 00 2F`，
+///   收到该状态帧才判成功。
+enum MotorFeedbackMode {
+  legacyEcho,
+  c3VibrateAck,
 }
 
 /// 全部产品系列（选择页按此列表渲染）。顺序即展示顺序。
@@ -117,6 +137,7 @@ const List<ProductSeries> kProductSeriesList = <ProductSeries>[
     description: 'C3 工牌 · SM码即蓝牙名（如 ZEEKR20260101800009）原样连接',
     workKind: SeriesWorkKind.snBatch,
     connectMode: SeriesConnectMode.bleNameExact,
+    motorFeedback: MotorFeedbackMode.c3VibrateAck,
   ),
   ProductSeries(
     id: 'R4_7',

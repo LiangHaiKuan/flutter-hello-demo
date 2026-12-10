@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../ble/ota_runner.dart';
+import '../series/product_series.dart';
 import 'queue_task.dart';
 
 /// 队列整体的运行状态。
@@ -43,6 +44,9 @@ class OtaQueueController extends ChangeNotifier {
   /// 纯测试模式（由首页「升级配置」注入，启动前设置）。
   /// true = 只确认 bin 完整下发，不等重启/不回连/不比对/不发震动。
   bool testMode = false;
+
+  /// 马达震动指令协议（由首页按所选系列注入，启动前设置）。
+  MotorFeedbackMode motorFeedback = MotorFeedbackMode.legacyEcho;
 
   // 增量汇总计数：任务终结时增减，避免 UI 每帧遍历整个任务列表。
   int _successCount = 0;
@@ -263,6 +267,7 @@ class OtaQueueController extends ChangeNotifier {
       keepConnection: task.keepConnection,
       compareVersion: compareVersion,
       testMode: testMode,
+      motorFeedback: motorFeedback,
     );
 
     if (result.success) {

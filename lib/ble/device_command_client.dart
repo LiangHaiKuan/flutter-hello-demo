@@ -134,6 +134,133 @@ class DeviceCommandClient {
       sendCommandAwaitEcho(device, motorVibrateCommand);
 
   // ═══════════════════════════════════════════════════════════════════
+  // C3 工牌马达指令（正确协议，2026-12 固件确认）
+  // ═══════════════════════════════════════════════════════════════════
+
+  /// C3 工牌：马达持续震动指令（**正确**指令）。
+  ///
+  /// 下发后设备开始持续震动，随后回状态帧；
+  /// 不是 A4/T11 那种「原样回显」的错误指令。
+  static List<int> get c3MotorVibrateCommand =>
+      [0xFF, 0x55, 0xAA, 0x01, 0x90, 0x01];
+
+  /// C3 工牌：期望收到的回包（11 字节）。
+  ///
+  /// 前半 `FF 55 AA 01 90 00` 是指令回执，后半 `FF 55 AA 00 2F` 是状态帧，
+  /// 完整出现才算本台成功。
+  static List<int> get c3MotorVibrateReply => [
+        0xFF, 0x55, 0xAA, 0x01, 0x90, 0x00,
+        0xFF, 0x55, 0xAA, 0x00, 0x2F,
+      ];
+
+  /// 便捷方法：C3 工牌下发马达震动指令，等待指定的状态帧回包。
+  static Future<bool> sendC3MotorVibrateCommand(BluetoothDevice device) =>
+      sendCommandAwaitReply(
+        device,
+        c3MotorVibrateCommand,
+        c3MotorVibrateReply,
+      );
+
+  /// 下发指令，等待设备回一帧**指定内容**（不是原样回显）。
+  ///
+  /// 通知可能分包到达：内部累积字节流，只要出现完整的 [expectedReply]
+  /// 连续子序列即算成功。
+  ///
+  /// 订阅瞬间 onValueReceived（BehaviorSubject）会重放上一条旧值，
+  /// 所以先排空 60ms 再下发指令，避免拿旧帧误判成功。
+  static Future<bool> sendCommandAwaitReply(
+    BluetoothDevice device,
+    List<int> command,
+    List<int> expectedReply, {
+    Duration replyTimeout = const Duration(seconds: 5),
+  }) async {
+    final chars = _locateNusChars(device);
+    if (chars == null) {
+      _log('⚠️ 未找到 NUS 服务/特征，无法下发指令');
+      return false;
+    }
+    final (rx, tx) = chars;
+
+    final buffer = <int>[];
+    var ready = false;
+    var matched = false;
+    final completer = Completer<bool>();
+    StreamSubscription<List<int>>? sub;
+
+    try {
+      await tx.setNotifyValue(true);
+      sub = tx.onValueReceived.listen((value) {
+        if (!ready || completer.isCompleted) return;
+        buffer.addAll(value);
+        if (_containsSequence(buffer, expectedReply)) {
+          matched = true;
+          completer.complete(true);
+        }
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      buffer.clear();
+      ready = true;
+    } catch (e) {
+      _log('订阅 TX 通知失败: $e');
+      await sub?.cancel();
+      return false;
+    }
+
+    _log('准备下发指令: ${_hex(command)}（期望回包: ${_hex(expectedReply)}）');
+
+    var sent = false;
+    try {
+      await rx.write(command, withoutResponse: false);
+      sent = true;
+      _log('指令已写入（带响应）');
+    } catch (e) {
+      _log('带响应写入失败，降级为无响应写入: $e');
+      try {
+        await rx.write(command, withoutResponse: true);
+        sent = true;
+        _log('指令已写入（无响应）');
+      } catch (e2) {
+        _log('无响应写入也失败: $e2');
+      }
+    }
+    if (!sent) {
+      await sub.cancel();
+      try {
+        await tx.setNotifyValue(false);
+      } catch (_) {}
+      return false;
+    }
+
+    try {
+      await completer.future.timeout(replyTimeout);
+    } on TimeoutException {
+      _log('⚠️ ${replyTimeout.inSeconds}秒内未收到期望回包'
+          '（已收 ${buffer.length} 字节: ${_hex(buffer)}）');
+    } finally {
+      await sub.cancel();
+      try {
+        await tx.setNotifyValue(false);
+      } catch (_) {}
+    }
+
+    if (matched) _log('✅ 收到设备期望回包: ${_hex(buffer)}');
+    return matched;
+  }
+
+  /// [haystack] 中是否包含完整的 [needle] 连续子序列。
+  static bool _containsSequence(List<int> haystack, List<int> needle) {
+    if (needle.isEmpty || haystack.length < needle.length) return false;
+    outer:
+    for (var i = 0; i + needle.length <= haystack.length; i++) {
+      for (var j = 0; j < needle.length; j++) {
+        if (haystack[i + j] != needle[j]) continue outer;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  // ═══════════════════════════════════════════════════════════════════
   // 设备信息查询（0x93）—— 闭环中的「查版本号」环节
   // ═══════════════════════════════════════════════════════════════════
 
