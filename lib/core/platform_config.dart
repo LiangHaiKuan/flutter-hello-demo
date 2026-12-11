@@ -7,11 +7,11 @@ import 'logger.dart';
 
 /// 一个平台的接入配置。
 ///
-/// 背景：现场存在多套平台入口，它们**共用同一个数据库**（心跳、回执、录音两边
-/// 都能查到），但各自有**独立的 MQTT broker**（4G 设备只连其中一套）。
-/// 因此"设备属于哪个平台"无法通过心跳判断，只能在下发时探测：
-/// 平台会在下发阶段直接拒收（failed=1）不在此环境的设备，这一过程设备收不到
-/// 任何指令、零副作用，所以"拒收后换平台重发"是安全且唯一可靠的判定方式。
+/// 现场已收敛为**单一生产平台**（`http://39.108.176.89/iot/admin-api`），
+/// 旧的 SIT 入口不再使用。多平台能力保留给将来：如果再次出现"一套库多套 MQTT"
+/// 的部署，只需在「更多 → 平台管理」里加一条，不用改代码重新编译。
+/// 下发顺序 = 列表顺序；被拒收（failed=1）说明设备不在该环境的 MQTT，
+/// 这个过程设备收不到任何指令，所以"拒收后换下一个平台重发"是安全的。
 class PlatformConfig {
   PlatformConfig({
     required this.id,
@@ -83,21 +83,18 @@ class PlatformStore {
 
   static final PlatformStore instance = PlatformStore._();
 
-  static const _prefsKey = 'c3_platforms_v1';
+  /// v2：与 v1 分开，避免老安装里残留的「旧平台 SIT」继续参与下发/查询。
+  static const _prefsKey = 'c3_platforms_v2';
 
-  /// 出厂默认的两个平台（现场当前在用的两套入口）。
+  /// 出厂默认：只有一个生产平台。
   ///
-  /// 实测这两套入口**共用同一个数据库**，但 MQTT 独立：
-  /// 同一台设备在 A 会被拒收、在 B 能送达。所以两个都要在列表里。
+  /// 接口根 = 前端页面 `http://39.108.176.89/iot/iot-app/device` 所在的同一台服务器，
+  /// admin-api 前缀固定。2026-12 升级后（yudao IoT 模块）实测可用：
+  /// 登录、心跳、设备台账、录音、音频下载、指令下发与回执全部同构。
   static List<PlatformConfig> defaults() => [
         PlatformConfig(
-          id: 'sit',
-          name: '旧平台 SIT',
-          baseUrl: 'https://sit.xyris.cn/iot/admin-api',
-        ),
-        PlatformConfig(
-          id: 'ip39',
-          name: '新平台 39',
+          id: 'prod',
+          name: '生产平台 39',
           baseUrl: 'http://39.108.176.89/iot/admin-api',
         ),
       ];

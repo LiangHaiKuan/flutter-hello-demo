@@ -124,11 +124,14 @@ class _PlatformPageState extends State<PlatformPage> {
                 child: Padding(
                   padding: const EdgeInsets.symmetric(vertical: 6),
                   child: Text(
-                    '多套平台入口共用同一个数据库（心跳、回执、录音哪套都能查到），'
-                    '但各自有独立的 MQTT 服务，4G 设备只会连其中一套。\n\n'
-                    '所以 App 下发指令时会按下面的顺序逐个平台尝试：错误的平台会当场拒收'
+                    '当前只对接一个生产平台：http://39.108.176.89/iot/admin-api'
+                    '（就是前端 http://39.108.176.89/iot/iot-app/device 那台服务器）。\n\n'
+                    '只有需要多入口时才在这里添加：多套平台入口共用同一个数据库'
+                    '（心跳、回执、录音哪套都能查到），但各自有独立的 MQTT 服务，'
+                    '4G 设备只会连其中一套。\n\n'
+                    'App 会按下面的顺序逐个尝试：错误的平台会当场拒收'
                     '（设备收不到任何东西，零副作用），换下一个继续发，成功那个会被记住。\n\n'
-                    '换平台时，只要在这里添加新地址即可，不用改代码重装 APK。',
+                    '换平台/加平台时，只要在这里改地址即可，不用改代码重装 APK。',
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                 ),
@@ -333,7 +336,7 @@ class _PlatformDialogState extends State<_PlatformDialog> {
               controller: _name,
               decoration: const InputDecoration(
                 labelText: '名称（便于区分）',
-                hintText: '例如：新平台 39',
+                hintText: '例如：生产平台 39',
                 border: OutlineInputBorder(),
                 isDense: true,
               ),

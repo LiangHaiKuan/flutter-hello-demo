@@ -102,6 +102,7 @@ class _CommandPageState extends State<CommandPage> {
         List<String> triedPlatforms = const [];
         String? rejectReason;
         var rejected = false;
+        var baseHeartbeatId = 0;
         if (_commandKey == 'heartbeat' || _commandKey == 'custom') {
           final dataType = _commandKey == 'heartbeat' ? '131' : _dataType.text.trim();
           if (dataType.isEmpty) throw Exception('dataType 不能为空');
@@ -109,6 +110,8 @@ class _CommandPageState extends State<CommandPage> {
           if (_commandKey == 'custom' && _paras.text.trim().isNotEmpty) {
             paras = Map<String, dynamic>.from(_parseParas(_paras.text));
           }
+          // 自定义指令在新平台不会写终结回执，用"心跳表是否新增记录"作为送达证据。
+          baseHeartbeatId = await widget.api.latestHeartbeatId(sn);
           final outcome = await widget.api.sendCustomCommand(
             device: device, dataType: dataType, paras: paras);
           usedPlatform = outcome.platformName;
@@ -131,29 +134,41 @@ class _CommandPageState extends State<CommandPage> {
           ackCommand = spec['command']!;
         }
         // 标准指令被平台拒收时，回执是【立即】写入的（实测 0 秒内就有），
-        // 用短超时去取回执就能拿到平台原文原因，不必干等 25 秒。
+        // 用短超时去取回执就能拿到平台原文原因，不必干等；被接受时设备 ACK
+        // 可能到 20~25 秒才回（平台内部 15 秒 ACK 窗口之后还会补写成功），
+        // 所以给到 40 秒，避免"设备其实执行了，App 却判超时"。
         final ack = await widget.api.waitCommandAck(
           sn: sn,
           sinceMs: since,
           command: ackCommand,
           visitTenantId: device.tenantId,
           baselineId: baselineId,
-          timeout: rejected ? const Duration(seconds: 6) : const Duration(seconds: 25),
+          timeout: rejected ? const Duration(seconds: 6) : const Duration(seconds: 40),
         );
-        final success = ack?.success == true;
+        var success = ack?.success == true;
+        var heartbeatProof = false;
+        if (!success && ackCommand == '自定义指令') {
+          // 新平台把自定义指令的记录一直停在 status=0，设备却已经回心跳。
+          // 心跳 id 增长 = 指令确实送到了设备。
+          heartbeatProof = await widget.api.latestHeartbeatId(sn) > baseHeartbeatId;
+          if (heartbeatProof) success = true;
+        }
         final row = <String, dynamic>{
           'SM码': sn,
           '指令': commandLabels[_commandKey],
           '结果': success ? '成功' : '失败',
           '详情': success
-              ? '设备应答成功 | 平台=$usedPlatform'
+              ? (heartbeatProof
+                  ? '设备已回心跳（平台未给自定义指令终结回执）| 平台=$usedPlatform'
+                  : '设备应答成功 | 平台=$usedPlatform')
               : (ack?.failReason ??
                   rejectReason ??
                   (rejected
                       ? '所有平台都拒收（设备不属于已配置的平台）：'
                           '${triedPlatforms.isEmpty ? '-' : triedPlatforms.join(' / ')}'
                           '。请到「更多 → 平台管理」添加该设备的平台'
-                      : '等待回执超时')),
+                      : '40 秒内没收到回执：设备可能已掉电/离线或 MQTT 正在重连'
+                          '（最后一次心跳 ${device.heartbeatAgeMinutes} 分钟前）')),
           '时间': DateTime.now().toIso8601String(),
           'deviceId': device.deviceId,
           'deviceNo': device.deviceNo,

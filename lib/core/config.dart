@@ -1,5 +1,5 @@
 class AppConfig {
-  static const defaultBaseUrl = 'https://sit.xyris.cn/iot/admin-api';
+  static const defaultBaseUrl = 'http://39.108.176.89/iot/admin-api';
   static const defaultUsername = 'admin';
   static const defaultPassword = 'LXHL@20260901';
   static const defaultTenantId = '1';

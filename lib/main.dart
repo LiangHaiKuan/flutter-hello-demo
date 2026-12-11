@@ -135,14 +135,21 @@ class _HomeShellState extends State<HomeShell> {
       CommandPage(api: _api),
       MorePage(api: _api, onPlatformsChanged: _reloadPlatforms),
     ];
+    final enabled = PlatformStore.instance.enabledPlatforms;
+    final platformLabel = enabled.isEmpty
+        ? '未配置平台'
+        : enabled.length == 1
+            ? enabled.first.displayName
+            : '${enabled.length} 个平台自动切换';
     return Scaffold(
       appBar: AppBar(
-        title: const Column(
+        title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text('C3-4G量产工具', style: TextStyle(fontSize: 18)),
-            Text('多平台自动切换', style: TextStyle(fontSize: 11, fontWeight: FontWeight.normal)),
+            const Text('C3-4G量产工具', style: TextStyle(fontSize: 18)),
+            Text(platformLabel,
+                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.normal)),
           ],
         ),
         backgroundColor: Theme.of(context).colorScheme.inversePrimary,

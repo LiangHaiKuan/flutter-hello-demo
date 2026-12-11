@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 class DeviceInfo {
   final String sn;
   final int deviceId;
@@ -6,6 +8,13 @@ class DeviceInfo {
   final Map<String, dynamic> heartbeat;
   final Map<String, dynamic> rawPayload;
 
+  /// 设备台账（`/iot/my-device/page`）里的一条记录。
+  ///
+  /// 2026-12 平台升级后新增的接口，比心跳表更完整也更稳定：
+  /// 固件版本、电量、充电状态、存储、`lastStatusJson`（含 4g_rssi/recordStatus）
+  /// 都在这里，不用再翻心跳 rawPayload 找 dataType=002 那一行。
+  final Map<String, dynamic> ledger;
+
   const DeviceInfo({
     required this.sn,
     required this.deviceId,
@@ -13,16 +22,24 @@ class DeviceInfo {
     required this.tenantId,
     required this.heartbeat,
     required this.rawPayload,
+    this.ledger = const {},
   });
 
   bool get online => heartbeat['onlineStatus'] == 1;
 
-  /// 最新一条心跳的毫秒时间戳（服务器时间）。
-  int get heartbeatAtMs => (heartbeat['createTime'] as num?)?.toInt() ?? 0;
+  /// 最新一条心跳的毫秒时间戳（服务器时间）。心跳表为空时退回台账的 lastHeartbeatTime。
+  int get heartbeatAtMs {
+    final ts = (heartbeat['createTime'] as num?)?.toInt() ?? 0;
+    if (ts > 0) return ts;
+    final text = ledger['lastHeartbeatTime']?.toString() ?? '';
+    final parsed = DateTime.tryParse(text);
+    return parsed?.millisecondsSinceEpoch ?? 0;
+  }
 
   /// 心跳距今多少分钟。设备每隔一段时间上报一次，
   /// 超时未上报说明设备已经掉线（比 onlineStatus 字段可靠得多——
-  /// 实测过 67 分钟前的心跳 onlineStatus 依然是 1）。
+  /// 实测过 67 分钟前的心跳 onlineStatus 依然是 1，台账里的 onlineStatus
+  /// 同一台机器一天前的心跳也还是 1）。
   int get heartbeatAgeMinutes {
     final ts = heartbeatAtMs;
     if (ts <= 0) return -1;
@@ -31,8 +48,31 @@ class DeviceInfo {
     return diff <= 0 ? 0 : (diff ~/ 60000);
   }
 
-  int get rssi => (rawPayload['4g_rssi'] as num?)?.toInt() ?? 0;
-  String get firmware => rawPayload['deviceVer']?.toString() ?? '';
+  /// 4G 信号：设备上报的是正数模数（如 16 → -16 dBm）。
+  /// 优先取心跳 rawPayload，取不到时用台账 lastStatusJson 兜底。
+  int get rssi {
+    final fromHeartbeat = (rawPayload['4g_rssi'] as num?)?.toInt();
+    if (fromHeartbeat != null) return fromHeartbeat;
+    final status = ledger['lastStatusJson']?.toString() ?? '';
+    if (status.isNotEmpty) {
+      try {
+        final json = jsonDecode(status);
+        if (json is Map) return (json['4g_rssi'] as num?)?.toInt() ?? 0;
+      } catch (_) {}
+    }
+    return 0;
+  }
+
+  String get firmware {
+    final fromHeartbeat = rawPayload['deviceVer']?.toString() ?? '';
+    if (fromHeartbeat.isNotEmpty) return fromHeartbeat;
+    return ledger['firmwareVersion']?.toString() ?? '';
+  }
+
+  /// 电量百分比，未知返回 -1。
+  int get batteryPercent => (ledger['batteryPercent'] as num?)?.toInt() ?? -1;
+
+  String get chargeStatus => ledger['chargeStatus']?.toString() ?? '';
 }
 
 class RecordingInfo {

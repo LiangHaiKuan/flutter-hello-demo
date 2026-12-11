@@ -154,30 +154,50 @@ class ApiClient {
 
   // ---------------------------------------------------------------- 登录
 
-  Future<void> _loginOn(int index) async {
+  Future<Map<String, dynamic>> _loginOn(int index) async {
     final s = _sessions[index];
-    try {
-      final response = await s.httpClient.post(
-        Uri.parse('${s.root}/system/auth/login'),
-        headers: {'tenant-id': s.cfg.tenantId, 'Content-Type': 'application/json'},
-        body: jsonEncode({'username': s.cfg.username, 'password': s.cfg.password}),
-      ).timeout(const Duration(seconds: 20));
-      final json = _decode(response);
-      if (json['code'] != 0 || json['data'] is! Map) {
-        throw ApiException('平台登录失败：${json['msg'] ?? '未知错误'}');
+    // 平台网关（nginx → 后端）偶发 502，重试即可恢复，不能让一次抖动
+    // 直接把"登录不上"暴露给产线。
+    for (var attempt = 1; attempt <= 3; attempt++) {
+      try {
+        final response = await s.httpClient.post(
+          Uri.parse('${s.root}/system/auth/login'),
+          headers: {'tenant-id': s.cfg.tenantId, 'Content-Type': 'application/json'},
+          body: jsonEncode({'username': s.cfg.username, 'password': s.cfg.password}),
+        ).timeout(const Duration(seconds: 20));
+        if (response.statusCode >= 500 && attempt < 3) {
+          AppLogger.instance.error(
+            '${s.cfg.displayName} 登录遇到 HTTP ${response.statusCode}，${attempt * 2} 秒后重试',
+          );
+          await Future<void>.delayed(Duration(seconds: attempt * 2));
+          continue;
+        }
+        final json = _decode(response);
+        if (json['code'] != 0 || json['data'] is! Map) {
+          throw ApiException('平台登录失败：${json['msg'] ?? '未知错误'}');
+        }
+        final data = json['data'] as Map;
+        s.token = data['accessToken']?.toString();
+        final expires = (data['expiresTime'] as num?)?.toInt() ?? 0;
+        // 平台 token 有效期约 30 分钟；提前 1 分钟刷新，避免边界过期。
+        s.expiry = expires > 0
+            ? DateTime.fromMillisecondsSinceEpoch(expires)
+            : DateTime.now().add(const Duration(minutes: 30));
+        AppLogger.instance.info('平台登录成功：${s.cfg.displayName}');
+        return;
+      } on TimeoutException {
+        if (attempt < 3) {
+          await Future<void>.delayed(Duration(seconds: attempt * 2));
+          continue;
+        }
+        throw ApiException('${s.cfg.displayName} 登录超时，请检查手机网络');
+      } on SocketException {
+        if (attempt < 3) {
+          await Future<void>.delayed(Duration(seconds: attempt * 2));
+          continue;
+        }
+        throw ApiException('${s.cfg.displayName} 登录失败：网络连接失败');
       }
-      final data = json['data'] as Map;
-      s.token = data['accessToken']?.toString();
-      final expires = (data['expiresTime'] as num?)?.toInt() ?? 0;
-      // 平台 token 有效期约 30 分钟；提前 1 分钟刷新，避免边界过期。
-      s.expiry = expires > 0
-          ? DateTime.fromMillisecondsSinceEpoch(expires)
-          : DateTime.now().add(const Duration(minutes: 30));
-      AppLogger.instance.info('平台登录成功：${s.cfg.displayName}');
-    } on TimeoutException {
-      throw ApiException('${s.cfg.displayName} 登录超时，请检查手机网络');
-    } on SocketException {
-      throw ApiException('${s.cfg.displayName} 登录失败：网络连接失败');
     }
   }
 
@@ -256,39 +276,72 @@ class ApiClient {
     };
     if (visitTenantId != null) headers['visit-tenant-id'] = '$visitTenantId';
 
-    final request = http.Request(method, uri);
-    request.headers.addAll(headers);
-    if (body != null) request.body = jsonEncode(body);
-
-    try {
-      final streamed = await s.httpClient.send(request).timeout(const Duration(seconds: 20));
-      final response = await http.Response.fromStream(streamed);
-      final json = _decode(response);
-      if ((response.statusCode == 401 || json['code'] == 401) && retryAuth) {
-        s.token = null;
-        await _loginOn(index);
-        return await _requestOn(
-          index,
-          method,
-          path,
-          query: query,
-          body: body,
-          visitTenantId: visitTenantId,
-          retryAuth: false,
-        );
+    // 平台 nginx 偶发 502（后端重启/抖动）。查询类接口是幂等的，重试两次即可；
+    // 下发类接口（POST）不能盲目重试，否则可能重复执行设备动作，交给用户手动重试。
+    final attempts = method == 'GET' ? 3 : 1;
+    for (var attempt = 1; attempt <= attempts; attempt++) {
+      final request = http.Request(method, uri);
+      request.headers.addAll(headers);
+      if (body != null) request.body = jsonEncode(body);
+      try {
+        final streamed = await s.httpClient.send(request).timeout(const Duration(seconds: 20));
+        final response = await http.Response.fromStream(streamed);
+        if (response.statusCode >= 500) {
+          if (attempt < attempts) {
+            AppLogger.instance.error(
+              '${s.cfg.displayName} $path 遇到 HTTP ${response.statusCode}，'
+              '${attempt * 2} 秒后重试',
+            );
+            await Future<void>.delayed(Duration(seconds: attempt * 2));
+            continue;
+          }
+          throw ApiException(
+            '平台网关异常（HTTP ${response.statusCode}），服务器暂时不可用，请稍后重试',
+            statusCode: response.statusCode,
+          );
+        }
+        final json = _decode(response);
+        if ((response.statusCode == 401 || json['code'] == 401) && retryAuth) {
+          s.token = null;
+          await _loginOn(index);
+          return await _requestOn(
+            index,
+            method,
+            path,
+            query: query,
+            body: body,
+            visitTenantId: visitTenantId,
+            retryAuth: false,
+          );
+        }
+        if (response.statusCode >= 400 || json['code'] != 0) {
+          throw ApiException(
+            '接口失败：${json['msg'] ?? 'HTTP ${response.statusCode}'}',
+            statusCode: response.statusCode,
+          );
+        }
+        return json;
+      } on TimeoutException {
+        if (attempt < attempts) {
+          await Future<void>.delayed(Duration(seconds: attempt * 2));
+          continue;
+        }
+        throw const ApiException('网络超时，请检查手机网络');
+      } on SocketException {
+        if (attempt < attempts) {
+          await Future<void>.delayed(Duration(seconds: attempt * 2));
+          continue;
+        }
+        throw const ApiException('网络连接失败，请检查手机网络');
+      } on http.ClientException {
+        if (attempt < attempts) {
+          await Future<void>.delayed(Duration(seconds: attempt * 2));
+          continue;
+        }
+        throw const ApiException('网络连接被中断，请检查手机网络');
       }
-      if (response.statusCode >= 400 || json['code'] != 0) {
-        throw ApiException(
-          '接口失败：${json['msg'] ?? 'HTTP ${response.statusCode}'}',
-          statusCode: response.statusCode,
-        );
-      }
-      return json;
-    } on TimeoutException {
-      throw const ApiException('网络超时，请检查手机网络');
-    } on SocketException {
-      throw const ApiException('网络连接失败，请检查手机网络');
     }
+    throw const ApiException('请求失败，请重试');
   }
 
   /// 幂等读请求：主平台优先，失败自动换下一个平台。
@@ -342,32 +395,89 @@ class ApiClient {
   // ---------------------------------------------------------------- 查询
 
   Future<DeviceInfo> queryDevice(String sn) async {
-    final json = await _requestAny(
-      'GET',
-      '/iot/heartbeat-log/page',
-      query: {'pageNo': 1, 'pageSize': 20, 'sn': sn},
-    );
-    final list = (json['data']?['list'] as List?) ?? [];
-    if (list.isEmpty) throw ApiException('没有查到 SM 码 $sn 的心跳报文');
-    final latest = Map<String, dynamic>.from(list.first as Map);
-    Map<String, dynamic>? full;
-    for (final item in list) {
-      final row = Map<String, dynamic>.from(item as Map);
-      final raw = _parseRaw(row['rawPayload']);
-      if (raw['dataType']?.toString() == '002') {
-        full = raw;
-        break;
+    Map<String, dynamic> latest = {};
+    Map<String, dynamic> raw = {};
+    try {
+      final json = await _requestAny(
+        'GET',
+        '/iot/heartbeat-log/page',
+        query: {'pageNo': 1, 'pageSize': 20, 'sn': sn},
+      );
+      final list = (json['data']?['list'] as List?) ?? [];
+      if (list.isNotEmpty) {
+        latest = Map<String, dynamic>.from(list.first as Map);
+        Map<String, dynamic>? full;
+        for (final item in list) {
+          final row = Map<String, dynamic>.from(item as Map);
+          final r = _parseRaw(row['rawPayload']);
+          if (r['dataType']?.toString() == '002') {
+            full = r;
+            break;
+          }
+        }
+        raw = full ?? _parseRaw(latest['rawPayload']);
       }
+    } catch (e) {
+      // 心跳表查不到不代表设备不存在（新装设备还没上报过），继续走台账。
+      AppLogger.instance.error('心跳查询失败，改用设备台账：$e');
     }
-    final raw = full ?? _parseRaw(latest['rawPayload']);
+
+    final tenantFromHeartbeat = (latest['tenantId'] as num?)?.toInt();
+    Map<String, dynamic>? ledger;
+    try {
+      ledger = await queryDeviceLedger(sn, tenantId: tenantFromHeartbeat);
+    } catch (e) {
+      AppLogger.instance.error('设备台账查询失败：$e');
+    }
+
+    if (latest.isEmpty && ledger == null) {
+      throw ApiException('没有查到 SM 码 $sn 的心跳或台账记录，请确认 SN 是否属于本平台');
+    }
+
+    final deviceId =
+        (latest['deviceId'] as num?)?.toInt() ?? (ledger?['id'] as num?)?.toInt() ?? 0;
+    if (deviceId <= 0) {
+      throw ApiException('SM 码 $sn 已找到台账，但缺少设备 ID，无法下发指令');
+    }
     return DeviceInfo(
       sn: latest['sn']?.toString() ?? sn,
-      deviceId: (latest['deviceId'] as num).toInt(),
-      deviceNo: latest['deviceNo']?.toString() ?? '',
-      tenantId: (latest['tenantId'] as num?)?.toInt() ?? 1,
+      deviceId: deviceId,
+      deviceNo: latest['deviceNo']?.toString() ?? ledger?['deviceNo']?.toString() ?? '',
+      tenantId: tenantFromHeartbeat ?? (ledger?['tenantId'] as num?)?.toInt() ?? 1,
       heartbeat: latest,
       rawPayload: raw,
+      ledger: ledger ?? const {},
     );
+  }
+
+  /// 新版平台的设备台账接口：`/iot/my-device/page`。
+  ///
+  /// 注意它**不支持 `sn` 过滤**（传了会返回 total=0），只支持 `deviceNo`。
+  /// 所以这里按页扫描、按 sn 精确匹配；133 台设备 2 页就能扫完。
+  /// 台账里没有的设备要么是 UUID 未注册，要么在别的租户。
+  Future<Map<String, dynamic>?> queryDeviceLedger(
+    String sn, {
+    int? tenantId,
+  }) async {
+    const pageSize = 100;
+    for (var page = 1; page <= 3; page++) {
+      final json = await _requestAny(
+        'GET',
+        '/iot/my-device/page',
+        query: {'pageNo': page, 'pageSize': pageSize},
+        visitTenantId: tenantId,
+      );
+      final data = json['data'];
+      if (data is! Map) return null;
+      final list = (data['list'] as List?) ?? [];
+      for (final item in list) {
+        final row = Map<String, dynamic>.from(item as Map);
+        if (row['sn']?.toString() == sn) return row;
+      }
+      final total = (data['total'] as num?)?.toInt() ?? 0;
+      if (list.length < pageSize || page * pageSize >= total) break;
+    }
+    return null;
   }
 
   Map<String, dynamic> _parseRaw(dynamic raw) {
@@ -676,6 +786,27 @@ class ApiClient {
       return (list.first['id'] as num?)?.toInt() ?? 0;
     } catch (e) {
       AppLogger.instance.error('获取回执基线失败（将退回时间过滤）：$e');
+      return 0;
+    }
+  }
+
+  /// 取该设备最新一条心跳的 id。
+  ///
+  /// 用途：自定义指令（dataType=131 主动心跳）在新平台上**的指令记录会一直停在
+  /// status=0**，设备其实已经应答（心跳表出现了新记录），但平台不会把它标成成功。
+  /// 所以用"心跳 id 是否增长"来证明指令确实到达了设备，比等回执可靠。
+  Future<int> latestHeartbeatId(String sn) async {
+    try {
+      final json = await _requestAny(
+        'GET',
+        '/iot/heartbeat-log/page',
+        query: {'pageNo': 1, 'pageSize': 1, 'sn': sn},
+      );
+      final list = (json['data']?['list'] as List?) ?? [];
+      if (list.isEmpty) return 0;
+      return (list.first['id'] as num?)?.toInt() ?? 0;
+    } catch (e) {
+      AppLogger.instance.error('获取心跳基线失败：$e');
       return 0;
     }
   }

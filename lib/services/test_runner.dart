@@ -117,31 +117,47 @@ class TestRunner {
             break;
           case 1:
             final d = device!;
+            final baseHeartbeatId = await api.latestHeartbeatId(sn);
             final baselineId = await api.latestCommandId(sn: sn, visitTenantId: d.tenantId);
             final since = DateTime.now().millisecondsSinceEpoch;
             final outcome = await api.sendCustomCommand(device: d, dataType: '131');
-            // 自定义指令的失败回执（15s 未收到 ACK）要等平台 ACK 超时才写入，
-            // 所以等待窗口必须大于 15 秒，否则必然先超时、拿不到原因。
+            // 新平台实测：自定义指令的记录会一直停在 status=0，设备其实已经回心跳，
+            // 平台却不把它标成成功。所以先等 12 秒回执，等不到再看心跳表有没有新记录。
             final ack = await api.waitCommandAck(
               sn: sn,
               sinceMs: since,
               command: '自定义指令',
               visitTenantId: d.tenantId,
               baselineId: baselineId,
-              timeout: const Duration(seconds: 25),
+              timeout: const Duration(seconds: 12),
             );
-            if (ack == null) {
-              emit(i, status: StepStatus.fail,
-                  detail: '心跳指令超时未收到回执。\n设备心跳正常但没应答自定义指令，'
-                      '通常是设备没连上【已配置平台】的 MQTT。'
-                      '\n已尝试平台：${outcome.tried.join(' / ')}'
-                      '\n若该设备确实属于别的平台，请到「更多 → 平台管理」添加后重试。');
-              failed = true;
-            } else if (!ack.success) {
-              emit(i, status: StepStatus.fail, detail: ack.failReason ?? '心跳指令失败');
-              failed = true;
-            } else {
+            var heartbeatId = baseHeartbeatId;
+            if (ack?.success != true) {
+              // 设备收到 131 后会立即补一条心跳（实测 30 秒内），最多再等 18 秒。
+              for (var i = 0; i < 9; i++) {
+                heartbeatId = await api.latestHeartbeatId(sn);
+                if (heartbeatId > baseHeartbeatId) break;
+                await Future<void>.delayed(const Duration(seconds: 2));
+              }
+            }
+            if (ack?.success == true) {
               emit(i, status: StepStatus.pass, detail: '心跳指令回执成功 | 平台=${outcome.platformName}');
+            } else if (heartbeatId > baseHeartbeatId) {
+              // 心跳刷新 = 指令确实到了设备，只是平台没给终结回执。
+              try {
+                device = await api.queryDevice(sn);
+                heartbeat = Map<String, dynamic>.from(device!.rawPayload);
+              } catch (_) {}
+              emit(i, status: StepStatus.pass,
+                  detail: '设备已回心跳（#${heartbeatId - baseHeartbeatId} 条新记录）| '
+                      '平台未给自定义指令终结回执，实测正常');
+            } else {
+              emit(i, status: StepStatus.fail,
+                  detail: '心跳指令发不出去：30 秒内既没有回执，设备也没补心跳。\n'
+                      '设备心跳正常但不应答，通常是没连上【${outcome.platformName}】的 MQTT。\n'
+                      '已尝试平台：${outcome.tried.join(' / ')}\n'
+                      '→ 请让设备重新上电并连到本平台后重试。');
+              failed = true;
             }
             break;
           case 2:
@@ -177,7 +193,7 @@ class TestRunner {
               command: '开始录音',
               visitTenantId: startDevice.tenantId,
               baselineId: baselineId,
-              timeout: rejected ? const Duration(seconds: 6) : const Duration(seconds: 25),
+              timeout: rejected ? const Duration(seconds: 6) : const Duration(seconds: 40),
             );
             if (ack?.success == true) {
               emit(i, status: StepStatus.pass,
@@ -186,7 +202,9 @@ class TestRunner {
               emit(i, status: StepStatus.fail,
                   detail: ack?.failReason ??
                       outcome.rejectReason ??
-                      _rejectReason(startDevice, '开始录音', outcome.tried));
+                      (rejected
+                          ? _rejectReason(startDevice, '开始录音', outcome.tried)
+                          : _noAckReason(startDevice, '开始录音')));
               failed = true;
             }
             break;
@@ -212,7 +230,7 @@ class TestRunner {
               command: '结束录音',
               visitTenantId: stopDevice.tenantId,
               baselineId: baselineId,
-              timeout: rejected ? const Duration(seconds: 6) : const Duration(seconds: 25),
+              timeout: rejected ? const Duration(seconds: 6) : const Duration(seconds: 40),
             );
             if (ack?.success == true) {
               emit(i, status: StepStatus.pass,
@@ -221,7 +239,9 @@ class TestRunner {
               emit(i, status: StepStatus.fail,
                   detail: ack?.failReason ??
                       outcome.rejectReason ??
-                      _rejectReason(stopDevice, '结束录音', outcome.tried));
+                      (rejected
+                          ? _rejectReason(stopDevice, '结束录音', outcome.tried)
+                          : _noAckReason(stopDevice, '结束录音')));
               failed = true;
             }
             break;
@@ -323,6 +343,20 @@ class TestRunner {
         '说明它在线但连的是另一个平台的 MQTT。\n'
         '已尝试平台：$list\n'
         '→ 请到「更多 → 平台管理」添加该设备所属平台（或让设备重新上电并连到已配置的平台）后重试。';
+  }
+
+  /// 下发被平台收下了，但设备迟迟不回执。
+  ///
+  /// 2026-12 实测：设备掉电/进入省电时平台会先返回 success=1（消息已投递），
+  /// 之后回执停在 status=0 或 15s 后写「指令下发失败（15s 未收到 ACK）」。
+  String _noAckReason(DeviceInfo device, String command) {
+    final age = device.heartbeatAgeMinutes;
+    final battery = device.batteryPercent;
+    final batteryText = battery >= 0 ? '，电量 $battery%' : '';
+    return '指令已送达平台，但 40 秒内没收到设备回执「$command」。\n'
+        '设备最后一次心跳是 $age 分钟前$batteryText'
+        '（deviceId=${device.deviceId}，固件 ${device.firmware.isEmpty ? '未知' : device.firmware}）。\n'
+        '→ 多半是设备已掉电/离线或 MQTT 正在重连，请现场检查设备电源与网络后重试。';
   }
 }
 
