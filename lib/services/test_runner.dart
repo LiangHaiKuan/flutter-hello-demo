@@ -172,7 +172,7 @@ class TestRunner {
             final r2 = await _sendAndAck(device: device!, sn: sn, command: '结束录音');
             if (r2.success) {
               // 记下当前最新录音 id，之后新增的才算是本轮录的。
-              baselineAudioId = await api.latestRecordingId(sn, device!.tenantId);
+              baselineAudioId = await api.latestRecordingId(sn, device.tenantId);
               emit(i, status: StepStatus.pass,
                   detail: '设备已停止录音（清场完成）| 基线录音 #$baselineAudioId');
             } else {
