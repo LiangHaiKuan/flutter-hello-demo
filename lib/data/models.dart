@@ -52,8 +52,9 @@ class DeviceInfo {
     return diff <= 0 ? 0 : diff ~/ 1000;
   }
 
-  /// 4G 信号 dBm（负值）。设备上报的是正数模数，这里统一取负。
-  int get signalDbm => rssi == 0 ? 0 : -rssi;
+  /// 4G 信号档位（0~31，31 最强）。4g_rssi 已是模组换算好的等级值，
+  /// 没有正负号，直接用，不要再取负。
+  String get signalLabel => hasSignal ? '$rssi/31' : '无';
 
   String get imei => rawPayload['4g_imei']?.toString() ?? '';
   String get iccid => rawPayload['4g_iccid']?.toString() ?? '';
@@ -90,20 +91,31 @@ class DeviceInfo {
     return diff <= 0 ? 0 : (diff ~/ 60000);
   }
 
-  /// 4G 信号：设备上报的是正数模数（如 16 → -16 dBm）。
-  /// 优先取心跳 rawPayload，取不到时用台账 lastStatusJson 兜底。
-  int get rssi {
+  /// 4G 信号档位（0~31，31 最强）。
+  ///
+  /// `4g_rssi` 是模组已经换算好的等级值，**不是 dBm、没有正负号**，
+  /// 20 就是 20，越大越好。优先取心跳 rawPayload，取不到用台账
+  /// lastStatusJson 兜底；两处都没有返回 null（区别于真实的 0 档）。
+  int? get rssiValue {
     final fromHeartbeat = (rawPayload['4g_rssi'] as num?)?.toInt();
     if (fromHeartbeat != null) return fromHeartbeat;
     final status = ledger['lastStatusJson']?.toString() ?? '';
     if (status.isNotEmpty) {
       try {
         final json = jsonDecode(status);
-        if (json is Map) return (json['4g_rssi'] as num?)?.toInt() ?? 0;
+        if (json is Map) {
+          final v = (json['4g_rssi'] as num?)?.toInt();
+          if (v != null) return v;
+        }
       } catch (_) {}
     }
-    return 0;
+    return null;
   }
+
+  bool get hasSignal => rssiValue != null;
+
+  /// 取不到时为 0，调用方先用 [hasSignal] 判断，别拿 0 当合格。
+  int get rssi => rssiValue ?? 0;
 
   String get firmware {
     final fromHeartbeat = rawPayload['deviceVer']?.toString() ?? '';

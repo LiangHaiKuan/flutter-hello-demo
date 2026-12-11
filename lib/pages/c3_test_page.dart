@@ -25,7 +25,7 @@ class C3TestPage extends StatefulWidget {
 
 class _C3TestPageState extends State<C3TestPage> {
   final TextEditingController _sn = TextEditingController();
-  final TextEditingController _rssi = TextEditingController(text: '-60');
+  final TextEditingController _rssi = TextEditingController(text: '20');
   final TextEditingController _playMs = TextEditingController(text: '2000');
   final TextEditingController _wait = TextEditingController(text: '10');
   final TextEditingController _audioThreshold = TextEditingController(text: '0.15');
@@ -55,14 +55,12 @@ class _C3TestPageState extends State<C3TestPage> {
     });
   }
 
-  /// 旧版本把阈值存成正数（如 60），新版本改为 dBm 负值语义。
-  /// 这里做一次兼容迁移：读到正数就自动取负，避免用户升级后阈值变成反的。
+  /// 4g_rssi 是模组换算好的档位（0~31，31 最强），阈值直接填档位，默认 20。
+  /// 老版本存的是 dBm 负值（如 -60），语义已变，读到负数或越界一律回落到 20。
   String _normalizeRssiText(String? raw) {
-    if (raw == null || raw.trim().isEmpty) return '-60';
+    if (raw == null || raw.trim().isEmpty) return '20';
     final v = int.tryParse(raw.trim());
-    if (v == null) return '-60';
-    if (v > 0) return '-$v';
-    if (v < -100) return '-100';
+    if (v == null || v <= 0 || v > 31) return '20';
     return '$v';
   }
 
@@ -90,7 +88,7 @@ class _C3TestPageState extends State<C3TestPage> {
   }
 
   TestConfig _config() => TestConfig(
-        rssiThreshold: (int.tryParse(_normalizeRssiText(_rssi.text)) ?? -60).clamp(-100, 0).toInt(),
+        rssiThreshold: (int.tryParse(_rssi.text.trim()) ?? 20).clamp(0, 31).toInt(),
         playDurationMs: (int.tryParse(_playMs.text) ?? 2000).clamp(100, 60000).toInt(),
         waitSeconds: (int.tryParse(_wait.text) ?? 10).clamp(1, 300).toInt(),
         audioThreshold: (double.tryParse(_audioThreshold.text) ?? 0.15).clamp(0.0, 1.0).toDouble(),
@@ -323,7 +321,7 @@ class _C3TestPageState extends State<C3TestPage> {
           title: '配置容器',
           child: Column(
             children: [
-              _numberField(_rssi, '4G信号强度阈值（-100~0，默认-60，单位dBm）', signed: true),
+              _numberField(_rssi, '4G信号强度阈值（0~31，默认20，≥阈值算合格）'),
               const SizedBox(height: 8),
               _numberField(_playMs, '播放时长（毫秒，固定1000Hz）'),
               const SizedBox(height: 8),

@@ -160,14 +160,14 @@ class TestRunner {
               heartbeat = Map<String, dynamic>.from(d.rawPayload);
               AppLogger.instance.info('心跳报文（${ageSec}s 前）：${jsonEncode(d.rawPayload)}');
               emit(i, status: StepStatus.pass,
-                  detail: '完整报文 ${ageSec}s 前 | 信号 ${d.signalDbm}dBm | '
+                  detail: '完整报文 ${ageSec}s 前 | 信号 ${d.signalLabel} 档 | '
                       '电量 ${d.remainPower}% | 固件 ${d.firmware}'
                       '${d.imei.isEmpty ? '' : ' | IMEI ${d.imei}'}'
                       '${d.recordStatus >= 0 ? ' | 录音状态 ${d.recordStatus}' : ''}');
             }
             break;
           case 2:
-            // 取不到 002 报文时信号值会是 0，不能当成 -0 dBm 判合格。
+            // 先确保手上有一条 002 报文，否则没有信号值可判。
             var cur = device!;
             if (!cur.hasFullHeartbeat) {
               cur = await api.queryDevice(sn);
@@ -178,13 +178,21 @@ class TestRunner {
               failed = true;
               break;
             }
-            // 设备上报的 4g_rssi 是正数（模数），实际 dBm = -rssi。
-            // 阈值也是负值语义（默认 -60），判定 -rssi >= 阈值 为合格。
-            final dbm = cur.signalDbm;
-            if (dbm >= config.rssiThreshold) {
-              emit(i, status: StepStatus.pass, detail: '$dbm dBm ≥ ${config.rssiThreshold} dBm（信号合格）');
+            // 4g_rssi 是模组换算好的档位（0~31，31 最强），不是 dBm，没有正负号。
+            // 判定：rssi >= 阈值 即合格，默认阈值 20。
+            final rssi = cur.rssiValue;
+            if (rssi == null) {
+              emit(i, status: StepStatus.fail, detail: '心跳报文里没有 4g_rssi 字段，取不到信号强度');
+              failed = true;
+              break;
+            }
+            final grade = rssi.clamp(0, 31).toInt();
+            if (grade >= config.rssiThreshold) {
+              emit(i, status: StepStatus.pass,
+                  detail: '信号 $grade/31 ≥ ${config.rssiThreshold} 档（信号良好）');
             } else {
-              emit(i, status: StepStatus.fail, detail: '$dbm dBm < ${config.rssiThreshold} dBm，信号偏弱');
+              emit(i, status: StepStatus.fail,
+                  detail: '信号 $grade/31 < ${config.rssiThreshold} 档，信号偏弱');
               failed = true;
             }
             break;
