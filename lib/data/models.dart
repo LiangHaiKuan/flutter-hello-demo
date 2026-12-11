@@ -8,6 +8,13 @@ class DeviceInfo {
   final Map<String, dynamic> heartbeat;
   final Map<String, dynamic> rawPayload;
 
+  /// 完整心跳报文（dataType=002）的服务器时间，0 表示最近一段心跳里没有 002。
+  ///
+  /// 设备有两种心跳：`dataType=001` 只有 SN/电量/存储等 7 个字段；
+  /// `dataType=002` 才是全量报文（4g_rssi、IMEI、ICCID、固件、录音状态…）。
+  /// 002 的间隔实测 39~211 秒，所以"最近 20 条心跳"里几乎必然包含几条。
+  final int fullHeartbeatAtMs;
+
   /// 设备台账（`/iot/my-device/page`）里的一条记录。
   ///
   /// 2026-12 平台升级后新增的接口，比心跳表更完整也更稳定：
@@ -22,8 +29,37 @@ class DeviceInfo {
     required this.tenantId,
     required this.heartbeat,
     required this.rawPayload,
+    this.fullHeartbeatAtMs = 0,
     this.ledger = const {},
   });
+
+  /// 是否拿到了完整报文（含 4G 信号）。
+  bool get hasFullHeartbeat => fullHeartbeatAtMs > 0;
+
+  /// 完整报文距今多少分钟，-1 表示没有拿到完整报文。
+  int get fullHeartbeatAgeMinutes {
+    final ts = fullHeartbeatAtMs;
+    if (ts <= 0) return -1;
+    final diff = DateTime.now().millisecondsSinceEpoch - ts;
+    return diff <= 0 ? 0 : (diff ~/ 60000);
+  }
+
+  /// 完整报文距今多少秒，判断 5 分钟线更精确。
+  int get fullHeartbeatAgeSeconds {
+    final ts = fullHeartbeatAtMs;
+    if (ts <= 0) return -1;
+    final diff = DateTime.now().millisecondsSinceEpoch - ts;
+    return diff <= 0 ? 0 : diff ~/ 1000;
+  }
+
+  /// 4G 信号 dBm（负值）。设备上报的是正数模数，这里统一取负。
+  int get signalDbm => rssi == 0 ? 0 : -rssi;
+
+  String get imei => rawPayload['4g_imei']?.toString() ?? '';
+  String get iccid => rawPayload['4g_iccid']?.toString() ?? '';
+  String get modemVersion => rawPayload['4g_version']?.toString() ?? '';
+  int get remainPower => (rawPayload['remainPower'] as num?)?.toInt() ?? -1;
+  int get recordStatus => (rawPayload['recordStatus'] as num?)?.toInt() ?? -1;
 
   bool get online {
     final fromHeartbeat = heartbeat['onlineStatus'];

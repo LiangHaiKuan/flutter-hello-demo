@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:path_provider/path_provider.dart';
@@ -52,7 +53,7 @@ class TestRunner {
 
   static const stepNames = [
     '设备是否在线',
-    '指令通道探活',
+    '读取心跳报文',
     '4G 信号强度',
     '下发开始录音',
     '播放 1kHz 正弦波',
@@ -101,80 +102,86 @@ class TestRunner {
             device = await api.queryDevice(sn);
             heartbeat = Map<String, dynamic>.from(device.rawPayload);
             final age = device.heartbeatAgeMinutes;
-            if (!device.online) {
-              emit(i, status: StepStatus.fail, detail: '设备不在线');
-              failed = true;
-            } else if (age > 10) {
-              // 心跳超时说明设备实际已掉线。平台的 onlineStatus 字段不实时更新
-              // （实测 67 分钟前的心跳依然是 1），必须自己算时间差。
+            final platformOffline = device.heartbeat['onlineStatus'] == 2;
+            if (platformOffline) {
               emit(i, status: StepStatus.fail,
-                  detail: '设备心跳已 $age 分钟未更新，实际已掉线，请让设备重新上电/连上 MQTT');
+                  detail: '平台标记该设备离线（onlineStatus=2），请检查设备电源与 4G 网络');
+              failed = true;
+            } else if (age < 0) {
+              // 心跳表为空：设备可能刚注册还没上报过，台账里也可能没有 lastHeartbeatTime。
+              emit(i, status: StepStatus.fail,
+                  detail: '没有查到任何心跳记录，设备可能从未联网或 SM 码不属于本平台');
+              failed = true;
+            } else if (age > 5) {
+              // 平台的 onlineStatus 不实时（实测一天前的心跳依然是 1），只能自己算。
+              emit(i, status: StepStatus.fail,
+                  detail: '设备最新心跳是 $age 分钟前，已超过 5 分钟，判定离线。\n'
+                      '请让设备重新上电/连上 4G 网络后重试。');
               failed = true;
             } else {
               emit(i, status: StepStatus.pass,
                   detail: '在线 | deviceId=${device.deviceId} | 租户=${device.tenantId} | '
-                      '${age < 0 ? '暂无心跳时间戳' : '$age 分钟前心跳'}');
+                      '最新心跳 $age 分钟前');
             }
             break;
           case 1:
-            // ── 这里原本发的是自定义指令 dataType=131「主动心跳」，2026-12-11 实测不可用 ──
-            // 症状（平台 /iot/command/page 的历史记录）：
-            //   iot 实例(39 新平台)  dataType=131  成功 0 / 失败 22，失败原因一律
-            //   "指令下发失败（15s 未收到 ACK）"；
-            //   同一个接口发 dataType=110 成功 3 / 失败 2；
-            //   旧 sit 实例发 131 成功 19 / 失败 19。
-            // 也就是说：下发这一端一直是通的（接口回 success=1），断的是"设备 → 平台"
-            // 的 ACK 通道，平台 15 秒后自己补一条 timeout，不是 App 的问题。
-            // 另外设备收到 131 后也不一定补心跳（实测连续 8 次只补了 2 次）。
+            // ── 策略（2026-12-11 起）：不主动下发任何心跳指令，只读设备自己上报的心跳 ──
+            // 原因：自定义指令 dataType=131 在新平台拿不到 ACK（实测 0/22 成功），
+            // 设备也只有约 1/4 概率补报，等它不可靠。
             //
-            // 所以探活判据换成一条无副作用的标准指令：平台对标准指令的 ACK 很稳
-            // （实测 00890/00896/00898 全部 1.2~4.5 秒回 status=3）。
-            final d = device!;
-            final baseHeartbeatId = await api.latestHeartbeatId(sn);
-            final baselineId = await api.latestCommandId(sn: sn, visitTenantId: d.tenantId);
-            final since = DateTime.now().millisecondsSinceEpoch;
-            final outcome = await api.sendStandardCommand(
-              deviceId: d.deviceId,
-              command: '获取HTTP配置',
-              visitTenantId: d.tenantId,
-              sn: sn,
-              baselineId: baselineId,
-            );
-            final rejected = outcome.rejected;
-            final ack = await api.waitCommandAck(
-              sn: sn,
-              sinceMs: since,
-              command: '获取HTTP配置',
-              visitTenantId: d.tenantId,
-              baselineId: baselineId,
-              timeout: rejected ? const Duration(seconds: 6) : const Duration(seconds: 12),
-            );
-            if (ack?.success == true) {
-              final hbNow = await api.latestHeartbeatId(sn);
-              if (hbNow > baseHeartbeatId) {
-                try {
-                  device = await api.queryDevice(sn);
-                  heartbeat = Map<String, dynamic>.from(device.rawPayload);
-                } catch (_) {}
-              }
-              emit(i, status: StepStatus.pass,
-                  detail: '探活指令已送达并回执（${outcome.platformName}）'
-                      '${hbNow > baseHeartbeatId ? ' | 心跳同步刷新' : ''}');
-            } else if (rejected) {
+            // 真正需要的是一条 dataType=002 的完整报文（含 4g_rssi / IMEI / ICCID /
+            // 固件 / 电量 / 录音状态），而且必须是 5 分钟内的，才算当前状态。
+            // 设备 002 报文间隔实测 39~211 秒，所以正常在线时 5 分钟内必有。
+            var d = device!;
+            var ageSec = d.fullHeartbeatAgeSeconds;
+            var waited = 0;
+            while ((!d.hasFullHeartbeat || ageSec > 300) && waited < 40) {
+              emit(i, status: StepStatus.running,
+                  detail: '等待设备上报完整心跳报文…已等 ${waited}s（数据 39~211 秒一条）');
+              await Future<void>.delayed(const Duration(seconds: 5));
+              waited += 5;
+              d = await api.queryDevice(sn);
+              device = d;
+              ageSec = d.fullHeartbeatAgeSeconds;
+            }
+            if (!d.hasFullHeartbeat) {
               emit(i, status: StepStatus.fail,
-                  detail: _rejectReason(d, '获取HTTP配置', outcome.tried));
+                  detail: '没找到完整心跳报文（dataType=002）。\n'
+                      '设备只上报了精简心跳（dataType=001，不含 4G 信号）。\n'
+                      '→ 确认设备固件是否正常上报 002 报文，或稍后重试。');
+              failed = true;
+            } else if (ageSec > 300) {
+              emit(i, status: StepStatus.fail,
+                  detail: '最近一条完整心跳是 ${ageSec ~/ 60} 分 ${ageSec % 60} 秒前，'
+                      '超过 5 分钟，不能代表当前状态。\n'
+                      '→ 设备可能已离线/4G 掉网，请检查后重试。');
               failed = true;
             } else {
-              emit(i, status: StepStatus.fail,
-                  detail: ack?.failReason ?? _noAckReason(d, '获取HTTP配置'));
-              failed = true;
+              heartbeat = Map<String, dynamic>.from(d.rawPayload);
+              AppLogger.instance.info('心跳报文（${ageSec}s 前）：${jsonEncode(d.rawPayload)}');
+              emit(i, status: StepStatus.pass,
+                  detail: '完整报文 ${ageSec}s 前 | 信号 ${d.signalDbm}dBm | '
+                      '电量 ${d.remainPower}% | 固件 ${d.firmware}'
+                      '${d.imei.isEmpty ? '' : ' | IMEI ${d.imei}'}'
+                      '${d.recordStatus >= 0 ? ' | 录音状态 ${d.recordStatus}' : ''}');
             }
             break;
           case 2:
+            final info = device!;
+            // 取不到 002 报文时信号值会是 0，不能当成 -0 dBm 判合格。
+            if (!info.hasFullHeartbeat) {
+              final retry = await api.queryDevice(sn);
+              device = retry;
+            }
+            final cur = device!;
+            if (!cur.hasFullHeartbeat) {
+              emit(i, status: StepStatus.fail, detail: '没有心跳报文，取不到 4G 信号强度');
+              failed = true;
+              break;
+            }
             // 设备上报的 4g_rssi 是正数（模数），实际 dBm = -rssi。
             // 阈值也是负值语义（默认 -60），判定 -rssi >= 阈值 为合格。
-            final rssi = device!.rssi;
-            final dbm = -rssi;
+            final dbm = cur.signalDbm;
             if (dbm >= config.rssiThreshold) {
               emit(i, status: StepStatus.pass, detail: '$dbm dBm ≥ ${config.rssiThreshold} dBm（信号合格）');
             } else {

@@ -397,11 +397,12 @@ class ApiClient {
   Future<DeviceInfo> queryDevice(String sn) async {
     Map<String, dynamic> latest = {};
     Map<String, dynamic> raw = {};
+    var fullHeartbeatAtMs = 0;
     try {
       final json = await _requestAny(
         'GET',
         '/iot/heartbeat-log/page',
-        query: {'pageNo': 1, 'pageSize': 20, 'sn': sn},
+        query: {'pageNo': 1, 'pageSize': 30, 'sn': sn},
       );
       final list = (json['data']?['list'] as List?) ?? [];
       if (list.isNotEmpty) {
@@ -410,8 +411,10 @@ class ApiClient {
         for (final item in list) {
           final row = Map<String, dynamic>.from(item as Map);
           final r = _parseRaw(row['rawPayload']);
+          // 列表是按时间倒序的，第一条 002 就是最近一条完整报文。
           if (r['dataType']?.toString() == '002') {
             full = r;
+            fullHeartbeatAtMs = (row['createTime'] as num?)?.toInt() ?? 0;
             break;
           }
         }
@@ -446,6 +449,7 @@ class ApiClient {
       tenantId: tenantFromHeartbeat ?? (ledger?['tenantId'] as num?)?.toInt() ?? 1,
       heartbeat: latest,
       rawPayload: raw,
+      fullHeartbeatAtMs: fullHeartbeatAtMs,
       ledger: ledger ?? const {},
     );
   }
