@@ -25,7 +25,13 @@ class DeviceInfo {
     this.ledger = const {},
   });
 
-  bool get online => heartbeat['onlineStatus'] == 1;
+  bool get online {
+    final fromHeartbeat = heartbeat['onlineStatus'];
+    if (fromHeartbeat != null) return fromHeartbeat == 1;
+    // 心跳表还没记录（新机刚注册）时退回台账；台账的 onlineStatus 会滞后，
+    // 真正的在线判定靠下面的心跳新鲜度。
+    return ledger['onlineStatus'] == 1;
+  }
 
   /// 最新一条心跳的毫秒时间戳（服务器时间）。心跳表为空时退回台账的 lastHeartbeatTime。
   int get heartbeatAtMs {
