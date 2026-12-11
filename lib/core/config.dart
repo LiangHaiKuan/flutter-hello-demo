@@ -19,11 +19,18 @@ class TestConfig {
   int waitSeconds;
   double audioThreshold;
 
+  /// 「下发开始录音」之前的静置延时（秒）。
+  ///
+  /// 刚下发完「结束录音」/刚刷过心跳时立刻开始录音，设备可能还没收尾完，
+  /// 留一点余量更稳。具体多少最合适还没定论，先给 1 秒，现场可调。
+  int preRecordDelaySeconds;
+
   TestConfig({
     this.rssiThreshold = 20,
     this.playDurationMs = 2000,
     this.waitSeconds = 10,
     this.audioThreshold = 0.15,
+    this.preRecordDelaySeconds = 1,
   });
 
   Map<String, dynamic> toJson() => {
@@ -31,6 +38,7 @@ class TestConfig {
         'playDurationMs': playDurationMs,
         'waitSeconds': waitSeconds,
         'audioThreshold': audioThreshold,
+        'preRecordDelaySeconds': preRecordDelaySeconds,
       };
 
   factory TestConfig.fromJson(Map<String, dynamic> json) => TestConfig(
@@ -38,5 +46,6 @@ class TestConfig {
         playDurationMs: (json['playDurationMs'] as num?)?.toInt() ?? 2000,
         waitSeconds: (json['waitSeconds'] as num?)?.toInt() ?? 10,
         audioThreshold: (json['audioThreshold'] as num?)?.toDouble() ?? 0.15,
+        preRecordDelaySeconds: (json['preRecordDelaySeconds'] as num?)?.toInt() ?? 1,
       );
 }

@@ -12,6 +12,24 @@ import 'audio_service.dart';
 
 enum StepStatus { pending, running, pass, fail, skipped }
 
+/// 一条标准指令的下发 + 回执结果。
+class _CmdResult {
+  final DispatchOutcome outcome;
+  final CommandAck? ack;
+  final bool rejected;
+  final String? error;
+
+  const _CmdResult({
+    required this.outcome,
+    this.ack,
+    required this.rejected,
+    this.error,
+  });
+
+  bool get success => ack?.success == true;
+}
+
+
 class TestStepState {
   final String name;
   bool enabled;
@@ -53,14 +71,20 @@ class TestRunner {
 
   static const stepNames = [
     '设备是否在线',
+    '设置开机不录音',
+    '下发结束录音（清场）',
     '读取心跳报文',
     '4G 信号强度',
+    '下发前延时',
     '下发开始录音',
     '播放 1kHz 正弦波',
     '下发结束录音',
     '等待录音回传',
     '自动音频分析',
   ];
+
+  /// 「自动音频分析」在列表里的下标，页面用它判断哪一行可以点开试听。
+  static int get audioStepIndex => stepNames.indexOf('自动音频分析');
 
   Future<TestRunResult> run({
     required String sn,
@@ -125,6 +149,38 @@ class TestRunner {
             }
             break;
           case 1:
+            // 「设置开机不录音」在平台上是标准指令：
+            //   切换录音模式 + params {"recordMode":"REC_OFFLINE"}
+            // 平台侧对本协议有指令白名单，名字写成「设置开机不录音」会被拒：
+            //   「设备协议暂不支持该指令」（实测）。
+            final r1 = await _sendAndAck(
+              device: device!,
+              sn: sn,
+              command: '切换录音模式',
+              params: '{"recordMode":"REC_OFFLINE"}',
+            );
+            if (r1.success) {
+              emit(i, status: StepStatus.pass,
+                  detail: '已切换为开机不录音（REC_OFFLINE）| 平台=${r1.outcome.platformName}');
+            } else {
+              emit(i, status: StepStatus.fail, detail: r1.error ?? '设置开机不录音失败');
+              failed = true;
+            }
+            break;
+          case 2:
+            // 清场：先确保设备当前不在录音，否则下面「开始录音」的判定会被干扰。
+            final r2 = await _sendAndAck(device: device!, sn: sn, command: '结束录音');
+            if (r2.success) {
+              // 记下当前最新录音 id，之后新增的才算是本轮录的。
+              baselineAudioId = await api.latestRecordingId(sn, device!.tenantId);
+              emit(i, status: StepStatus.pass,
+                  detail: '设备已停止录音（清场完成）| 基线录音 #$baselineAudioId');
+            } else {
+              emit(i, status: StepStatus.fail, detail: r2.error ?? '结束录音（清场）失败');
+              failed = true;
+            }
+            break;
+          case 3:
             // ── 策略（2026-12-11 起）：不主动下发任何心跳指令，只读设备自己上报的心跳 ──
             // 原因：自定义指令 dataType=131 在新平台拿不到 ACK（实测 0/22 成功），
             // 设备也只有约 1/4 概率补报，等它不可靠。
@@ -166,7 +222,7 @@ class TestRunner {
                       '${d.recordStatus >= 0 ? ' | 录音状态 ${d.recordStatus}' : ''}');
             }
             break;
-          case 2:
+          case 4:
             // 先确保手上有一条 002 报文，否则没有信号值可判。
             var cur = device!;
             if (!cur.hasFullHeartbeat) {
@@ -196,80 +252,51 @@ class TestRunner {
               failed = true;
             }
             break;
-          case 3:
+          case 5:
+            // 静置延时：刚下完「结束录音」、刚刷过心跳就立刻开始录音，设备可能还没收尾。
+            // 到底留几秒最合适现场还没定论，先按配置走（默认 1 秒，可在配置容器里改）。
+            final delaySec = config.preRecordDelaySeconds;
+            if (delaySec <= 0) {
+              emit(i, status: StepStatus.pass, detail: '配置为 0 秒，不延时');
+              break;
+            }
+            for (var remain = delaySec; remain > 0; remain--) {
+              emit(i, status: StepStatus.running, detail: '静置等待，随后开始录音…', countdown: remain);
+              await Future<void>.delayed(const Duration(seconds: 1));
+            }
+            emit(i, clearCountdown: true, status: StepStatus.pass, detail: '已静置 $delaySec 秒');
+            break;
+          case 6:
             final startDevice = device!;
-            baselineAudioId = await api.latestRecordingId(sn, startDevice.tenantId);
-            final baselineId = await api.latestCommandId(sn: sn, visitTenantId: startDevice.tenantId);
-            final since = DateTime.now().millisecondsSinceEpoch;
-            final outcome = await api.sendStandardCommand(
-              deviceId: startDevice.deviceId,
-              command: '开始录音',
-              visitTenantId: startDevice.tenantId,
-              sn: sn,
-              baselineId: baselineId,
-            );
-            // 平台拒收时回执是【立即】写入的（实测 0 秒内就有），
-            // 所以用短超时去取，就能拿到平台的原文原因，不用干等 25 秒。
-            final rejected = outcome.rejected;
-            final ack = await api.waitCommandAck(
-              sn: sn,
-              sinceMs: since,
-              command: '开始录音',
-              visitTenantId: startDevice.tenantId,
-              baselineId: baselineId,
-              timeout: rejected ? const Duration(seconds: 6) : const Duration(seconds: 40),
-            );
-            if (ack?.success == true) {
+            // 「清场」没勾选时这里补取一次基线，避免把旧录音算成本轮的。
+            if (baselineAudioId == 0) {
+              baselineAudioId = await api.latestRecordingId(sn, startDevice.tenantId);
+            }
+            final r6 = await _sendAndAck(device: startDevice, sn: sn, command: '开始录音');
+            if (r6.success) {
               emit(i, status: StepStatus.pass,
-                  detail: '开始录音回执成功 | 平台=${outcome.platformName}');
+                  detail: '开始录音回执成功 | 平台=${r6.outcome.platformName}');
             } else {
-              emit(i, status: StepStatus.fail,
-                  detail: ack?.failReason ??
-                      outcome.rejectReason ??
-                      (rejected
-                          ? _rejectReason(startDevice, '开始录音', outcome.tried)
-                          : _noAckReason(startDevice, '开始录音')));
+              emit(i, status: StepStatus.fail, detail: r6.error ?? '开始录音失败');
               failed = true;
             }
             break;
-          case 4:
+          case 7:
             await AudioService.instance.playTone(frequency: 1000, durationMs: config.playDurationMs);
             emit(i, status: StepStatus.pass, detail: '已播放 ${config.playDurationMs ~/ 1000} 秒 / 1000Hz');
             break;
-          case 5:
+          case 8:
             final stopDevice = device!;
-            final baselineId = await api.latestCommandId(sn: sn, visitTenantId: stopDevice.tenantId);
-            final since = DateTime.now().millisecondsSinceEpoch;
-            final outcome = await api.sendStandardCommand(
-              deviceId: stopDevice.deviceId,
-              command: '结束录音',
-              visitTenantId: stopDevice.tenantId,
-              sn: sn,
-              baselineId: baselineId,
-            );
-            final rejected = outcome.rejected;
-            final ack = await api.waitCommandAck(
-              sn: sn,
-              sinceMs: since,
-              command: '结束录音',
-              visitTenantId: stopDevice.tenantId,
-              baselineId: baselineId,
-              timeout: rejected ? const Duration(seconds: 6) : const Duration(seconds: 40),
-            );
-            if (ack?.success == true) {
+            final r8 = await _sendAndAck(device: stopDevice, sn: sn, command: '结束录音');
+            if (r8.success) {
               emit(i, status: StepStatus.pass,
-                  detail: '结束录音回执成功 | 平台=${outcome.platformName}');
+                  detail: '结束录音回执成功 | 平台=${r8.outcome.platformName}');
             } else {
-              emit(i, status: StepStatus.fail,
-                  detail: ack?.failReason ??
-                      outcome.rejectReason ??
-                      (rejected
-                          ? _rejectReason(stopDevice, '结束录音', outcome.tried)
-                          : _noAckReason(stopDevice, '结束录音')));
+              emit(i, status: StepStatus.fail, detail: r8.error ?? '结束录音失败');
               failed = true;
             }
             break;
-          case 6:
+          case 9:
             final waitDevice = device!;
             RecordingInfo? found;
             for (var remain = config.waitSeconds; remain > 0; remain--) {
@@ -295,7 +322,7 @@ class TestRunner {
               emit(i, status: StepStatus.pass, detail: '已获取录音 #${found.id} | ${found.fileName}');
             }
             break;
-          case 7:
+          case 10:
             if (audioFile == null) {
               emit(i, status: StepStatus.fail, detail: '没有可分析的音频文件');
               failed = true;
@@ -352,6 +379,47 @@ class TestRunner {
   String _ext(String name) {
     final i = name.lastIndexOf('.');
     return i >= 0 ? name.substring(i + 1) : 'ogg';
+  }
+
+  /// 下发一条标准指令并等它的终结回执，把「成功/失败原因」一次算好。
+  ///
+  /// 平台拒收时回执是【立即】写入的（实测 0 秒内就有），所以拒收分支只等 6 秒，
+  /// 能马上拿到平台原文原因（例如「设备协议暂不支持该指令」）；
+  /// 正常分支等 40 秒——设备 ACK 慢的时候实测要 20~25 秒才落库。
+  Future<_CmdResult> _sendAndAck({
+    required DeviceInfo device,
+    required String sn,
+    required String command,
+    String params = '',
+  }) async {
+    final baselineId = await api.latestCommandId(sn: sn, visitTenantId: device.tenantId);
+    final since = DateTime.now().millisecondsSinceEpoch;
+    final outcome = await api.sendStandardCommand(
+      deviceId: device.deviceId,
+      command: command,
+      params: params,
+      visitTenantId: device.tenantId,
+      sn: sn,
+      baselineId: baselineId,
+    );
+    final rejected = outcome.rejected;
+    final ack = await api.waitCommandAck(
+      sn: sn,
+      sinceMs: since,
+      command: command,
+      visitTenantId: device.tenantId,
+      baselineId: baselineId,
+      timeout: rejected ? const Duration(seconds: 6) : const Duration(seconds: 40),
+    );
+    if (ack?.success == true) {
+      return _CmdResult(outcome: outcome, ack: ack, rejected: rejected);
+    }
+    final error = ack?.failReason ??
+        outcome.rejectReason ??
+        (rejected
+            ? _rejectReason(device, command, outcome.tried)
+            : _noAckReason(device, command));
+    return _CmdResult(outcome: outcome, ack: ack, rejected: rejected, error: error);
   }
 
   /// 所有平台都拒收时给出的诊断文案。

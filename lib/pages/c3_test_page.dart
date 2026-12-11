@@ -29,6 +29,7 @@ class _C3TestPageState extends State<C3TestPage> {
   final TextEditingController _playMs = TextEditingController(text: '2000');
   final TextEditingController _wait = TextEditingController(text: '10');
   final TextEditingController _audioThreshold = TextEditingController(text: '0.15');
+  final TextEditingController _preDelay = TextEditingController(text: '1');
 
   late List<TestStepState> _steps;
   bool _running = false;
@@ -52,6 +53,7 @@ class _C3TestPageState extends State<C3TestPage> {
       _playMs.text = prefs.getString('c3_play_ms') ?? '2000';
       _wait.text = prefs.getString('c3_wait') ?? '10';
       _audioThreshold.text = prefs.getString('c3_audio_threshold') ?? '0.15';
+      _preDelay.text = prefs.getString('c3_pre_delay') ?? '1';
     });
   }
 
@@ -70,6 +72,7 @@ class _C3TestPageState extends State<C3TestPage> {
     await prefs.setString('c3_play_ms', _playMs.text);
     await prefs.setString('c3_wait', _wait.text);
     await prefs.setString('c3_audio_threshold', _audioThreshold.text);
+    await prefs.setString('c3_pre_delay', _preDelay.text);
   }
 
   void _onStoreChanged() {
@@ -84,6 +87,7 @@ class _C3TestPageState extends State<C3TestPage> {
     _playMs.dispose();
     _wait.dispose();
     _audioThreshold.dispose();
+    _preDelay.dispose();
     super.dispose();
   }
 
@@ -92,6 +96,7 @@ class _C3TestPageState extends State<C3TestPage> {
         playDurationMs: (int.tryParse(_playMs.text) ?? 2000).clamp(100, 60000).toInt(),
         waitSeconds: (int.tryParse(_wait.text) ?? 10).clamp(1, 300).toInt(),
         audioThreshold: (double.tryParse(_audioThreshold.text) ?? 0.15).clamp(0.0, 1.0).toDouble(),
+        preRecordDelaySeconds: (int.tryParse(_preDelay.text.trim()) ?? 1).clamp(0, 120).toInt(),
       );
 
   Future<void> _scan() async {
@@ -271,15 +276,18 @@ class _C3TestPageState extends State<C3TestPage> {
                           style: const TextStyle(fontSize: 12),
                         ),
                         InkWell(
-                          onTap: i == 7 && _steps[i].status == StepStatus.pass ? _playAudio : null,
+                          onTap: i == TestRunner.audioStepIndex && _steps[i].status == StepStatus.pass
+                              ? _playAudio
+                              : null,
                           child: Text(
                             _statusText(_steps[i].status),
                             style: TextStyle(
                               color: _statusColor(_steps[i].status),
                               fontWeight: FontWeight.bold,
-                              decoration: i == 7 && _steps[i].status == StepStatus.pass
-                                  ? TextDecoration.underline
-                                  : null,
+                              decoration:
+                                  i == TestRunner.audioStepIndex && _steps[i].status == StepStatus.pass
+                                      ? TextDecoration.underline
+                                      : null,
                             ),
                           ),
                         ),
@@ -328,6 +336,8 @@ class _C3TestPageState extends State<C3TestPage> {
               _numberField(_wait, '录音回传等待时间（秒）'),
               const SizedBox(height: 8),
               _numberField(_audioThreshold, '自动音频分析阈值（0~1，默认0.15）'),
+              const SizedBox(height: 8),
+              _numberField(_preDelay, '下发开始录音前的延时（秒，默认1）'),
             ],
           ),
         ),
