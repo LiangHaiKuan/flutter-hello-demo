@@ -52,7 +52,7 @@ class TestRunner {
 
   static const stepNames = [
     '设备是否在线',
-    '主动下发心跳包',
+    '指令通道探活',
     '4G 信号强度',
     '下发开始录音',
     '播放 1kHz 正弦波',
@@ -117,47 +117,56 @@ class TestRunner {
             }
             break;
           case 1:
+            // ── 这里原本发的是自定义指令 dataType=131「主动心跳」，2026-12-11 实测不可用 ──
+            // 症状（平台 /iot/command/page 的历史记录）：
+            //   iot 实例(39 新平台)  dataType=131  成功 0 / 失败 22，失败原因一律
+            //   "指令下发失败（15s 未收到 ACK）"；
+            //   同一个接口发 dataType=110 成功 3 / 失败 2；
+            //   旧 sit 实例发 131 成功 19 / 失败 19。
+            // 也就是说：下发这一端一直是通的（接口回 success=1），断的是"设备 → 平台"
+            // 的 ACK 通道，平台 15 秒后自己补一条 timeout，不是 App 的问题。
+            // 另外设备收到 131 后也不一定补心跳（实测连续 8 次只补了 2 次）。
+            //
+            // 所以探活判据换成一条无副作用的标准指令：平台对标准指令的 ACK 很稳
+            // （实测 00890/00896/00898 全部 1.2~4.5 秒回 status=3）。
             final d = device!;
             final baseHeartbeatId = await api.latestHeartbeatId(sn);
             final baselineId = await api.latestCommandId(sn: sn, visitTenantId: d.tenantId);
             final since = DateTime.now().millisecondsSinceEpoch;
-            final outcome = await api.sendCustomCommand(device: d, dataType: '131');
-            // 新平台实测：自定义指令的记录会一直停在 status=0，设备其实已经回心跳，
-            // 平台却不把它标成成功。所以先等 12 秒回执，等不到再看心跳表有没有新记录。
+            final outcome = await api.sendStandardCommand(
+              deviceId: d.deviceId,
+              command: '获取HTTP配置',
+              visitTenantId: d.tenantId,
+              sn: sn,
+              baselineId: baselineId,
+            );
+            final rejected = outcome.rejected;
             final ack = await api.waitCommandAck(
               sn: sn,
               sinceMs: since,
-              command: '自定义指令',
+              command: '获取HTTP配置',
               visitTenantId: d.tenantId,
               baselineId: baselineId,
-              timeout: const Duration(seconds: 12),
+              timeout: rejected ? const Duration(seconds: 6) : const Duration(seconds: 12),
             );
-            var heartbeatId = baseHeartbeatId;
-            if (ack?.success != true) {
-              // 设备收到 131 后会立即补一条心跳（实测 30 秒内），最多再等 18 秒。
-              for (var i = 0; i < 9; i++) {
-                heartbeatId = await api.latestHeartbeatId(sn);
-                if (heartbeatId > baseHeartbeatId) break;
-                await Future<void>.delayed(const Duration(seconds: 2));
-              }
-            }
             if (ack?.success == true) {
-              emit(i, status: StepStatus.pass, detail: '心跳指令回执成功 | 平台=${outcome.platformName}');
-            } else if (heartbeatId > baseHeartbeatId) {
-              // 心跳刷新 = 指令确实到了设备，只是平台没给终结回执。
-              try {
-                device = await api.queryDevice(sn);
-                heartbeat = Map<String, dynamic>.from(device.rawPayload);
-              } catch (_) {}
+              final hbNow = await api.latestHeartbeatId(sn);
+              if (hbNow > baseHeartbeatId) {
+                try {
+                  device = await api.queryDevice(sn);
+                  heartbeat = Map<String, dynamic>.from(device.rawPayload);
+                } catch (_) {}
+              }
               emit(i, status: StepStatus.pass,
-                  detail: '设备已回心跳（#${heartbeatId - baseHeartbeatId} 条新记录）| '
-                      '平台未给自定义指令终结回执，实测正常');
+                  detail: '探活指令已送达并回执（${outcome.platformName}）'
+                      '${hbNow > baseHeartbeatId ? ' | 心跳同步刷新' : ''}');
+            } else if (rejected) {
+              emit(i, status: StepStatus.fail,
+                  detail: _rejectReason(d, '获取HTTP配置', outcome.tried));
+              failed = true;
             } else {
               emit(i, status: StepStatus.fail,
-                  detail: '心跳指令发不出去：30 秒内既没有回执，设备也没补心跳。\n'
-                      '设备心跳正常但不应答，通常是没连上【${outcome.platformName}】的 MQTT。\n'
-                      '已尝试平台：${outcome.tried.join(' / ')}\n'
-                      '→ 请让设备重新上电并连到本平台后重试。');
+                  detail: ack?.failReason ?? _noAckReason(d, '获取HTTP配置'));
               failed = true;
             }
             break;
