@@ -455,12 +455,31 @@ class ApiClient {
   /// 注意它**不支持 `sn` 过滤**（传了会返回 total=0），只支持 `deviceNo`。
   /// 所以这里按页扫描、按 sn 精确匹配；133 台设备 2 页就能扫完。
   /// 台账里没有的设备要么是 UUID 未注册，要么在别的租户。
+  ///
+  /// 批量测试时每台都翻两页太浪费，这里按租户缓存 3 分钟。
   Future<Map<String, dynamic>?> queryDeviceLedger(
     String sn, {
     int? tenantId,
   }) async {
+    final key = '${tenantId ?? 'default'}';
+    final fetchedAt = _ledgerCacheAt[key];
+    final expired = fetchedAt == null ||
+        DateTime.now().difference(fetchedAt) > const Duration(minutes: 3);
+    if (expired || _ledgerCache[key] == null) {
+      _ledgerCache[key] = await _fetchLedgerPage(tenantId);
+      _ledgerCacheAt[key] = DateTime.now();
+    }
+    for (final row in _ledgerCache[key] ?? const <Map<String, dynamic>>[]) {
+      if (row['sn']?.toString() == sn) return row;
+    }
+    return null;
+  }
+
+  /// 按租户拉全量台账（每页 100 条，最多 5 页）。
+  Future<List<Map<String, dynamic>>> _fetchLedgerPage(int? tenantId) async {
     const pageSize = 100;
-    for (var page = 1; page <= 3; page++) {
+    final rows = <Map<String, dynamic>>[];
+    for (var page = 1; page <= 5; page++) {
       final json = await _requestAny(
         'GET',
         '/iot/my-device/page',
@@ -468,17 +487,21 @@ class ApiClient {
         visitTenantId: tenantId,
       );
       final data = json['data'];
-      if (data is! Map) return null;
+      if (data is! Map) break;
       final list = (data['list'] as List?) ?? [];
       for (final item in list) {
-        final row = Map<String, dynamic>.from(item as Map);
-        if (row['sn']?.toString() == sn) return row;
+        rows.add(Map<String, dynamic>.from(item as Map));
       }
       final total = (data['total'] as num?)?.toInt() ?? 0;
       if (list.length < pageSize || page * pageSize >= total) break;
     }
-    return null;
+    AppLogger.instance.info('设备台账已缓存 ${rows.length} 台（租户 ${tenantId ?? '-'}）');
+    return rows;
   }
+
+  /// 台账缓存（按租户）。新增设备后最多 3 分钟内可能查不到，重试一次即可。
+  final Map<String, List<Map<String, dynamic>>> _ledgerCache = {};
+  final Map<String, DateTime> _ledgerCacheAt = {};
 
   Map<String, dynamic> _parseRaw(dynamic raw) {
     if (raw is Map) return Map<String, dynamic>.from(raw);
