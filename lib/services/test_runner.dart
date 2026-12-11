@@ -147,7 +147,7 @@ class TestRunner {
               // 心跳刷新 = 指令确实到了设备，只是平台没给终结回执。
               try {
                 device = await api.queryDevice(sn);
-                heartbeat = Map<String, dynamic>.from(device!.rawPayload);
+                heartbeat = Map<String, dynamic>.from(device.rawPayload);
               } catch (_) {}
               emit(i, status: StepStatus.pass,
                   detail: '设备已回心跳（#${heartbeatId - baseHeartbeatId} 条新记录）| '

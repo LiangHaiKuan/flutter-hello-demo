@@ -154,7 +154,7 @@ class ApiClient {
 
   // ---------------------------------------------------------------- 登录
 
-  Future<Map<String, dynamic>> _loginOn(int index) async {
+  Future<void> _loginOn(int index) async {
     final s = _sessions[index];
     // 平台网关（nginx → 后端）偶发 502，重试即可恢复，不能让一次抖动
     // 直接把"登录不上"暴露给产线。
