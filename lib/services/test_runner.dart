@@ -167,13 +167,12 @@ class TestRunner {
             }
             break;
           case 2:
-            final info = device!;
             // 取不到 002 报文时信号值会是 0，不能当成 -0 dBm 判合格。
-            if (!info.hasFullHeartbeat) {
-              final retry = await api.queryDevice(sn);
-              device = retry;
+            var cur = device!;
+            if (!cur.hasFullHeartbeat) {
+              cur = await api.queryDevice(sn);
+              device = cur;
             }
-            final cur = device!;
             if (!cur.hasFullHeartbeat) {
               emit(i, status: StepStatus.fail, detail: '没有心跳报文，取不到 4G 信号强度');
               failed = true;
